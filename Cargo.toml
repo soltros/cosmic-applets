@@ -1,0 +1,25 @@
+[package]
+name = "soltros-cosmic-applets"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", features = ["applet", "applet-token", "multi-window", "tokio", "wayland", "winit"] }
+serde_json = "1"
+
+[[bin]]
+name = "cosmic-applet-tailscale"
+path = "src/bin/tailscale.rs"
+
+[[bin]]
+name = "cosmic-applet-caffeine"
+path = "src/bin/caffeine.rs"
+
+[[bin]]
+name = "cosmic-applet-chatgpt"
+path = "src/bin/chatgpt.rs"
+
+[[bin]]
+name = "cosmic-applet-gemini"
+path = "src/bin/gemini.rs"
