@@ -156,8 +156,8 @@ pub fn tailscale_details() -> (String, Vec<String>) {
     let summary = format!("{} · {backend} · {local_ip}", self_node["HostName"].as_str().unwrap_or("This device"));
     let mut devices = Vec::new();
     if let Some(peers) = json["Peer"].as_object() {
-        let mut peers: Vec<_> = peers.values().collect();
-        peers.sort_by_key(|peer| (!peer["Online"].as_bool().unwrap_or(false), peer["HostName"].as_str().unwrap_or("Device").to_lowercase()));
+        let mut peers: Vec<_> = peers.values().filter(|peer| peer["Online"].as_bool().unwrap_or(false)).collect();
+        peers.sort_by_key(|peer| peer["HostName"].as_str().unwrap_or("Device").to_lowercase());
         for peer in peers {
             let hostname = peer["HostName"].as_str().unwrap_or("Device");
             let ip = peer["TailscaleIPs"].as_array().and_then(|ips| ips.first()).and_then(|ip| ip.as_str()).unwrap_or("");
@@ -268,9 +268,9 @@ macro_rules! applet {
                         .add(widget::settings::item("", widget::button::text("Refresh status").on_press(Message::Refresh)));
                     content = content.push(connection);
 
-                    let mut devices = widget::settings::section().title(format!("Tailnet devices · {}", self.devices.len()));
+                    let mut devices = widget::settings::section().title(format!("Online devices · {}", self.devices.len()));
                     if self.devices.is_empty() {
-                        devices = devices.add(widget::text("No peer devices found"));
+                        devices = devices.add(widget::text("No devices are online"));
                     } else {
                         for device in &self.devices {
                             devices = devices.add(widget::text(device.clone()));
