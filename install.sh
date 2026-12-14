@@ -55,6 +55,25 @@ write_desktop caffeine "Caffeine" display-brightness-symbolic io.github.soltros.
 write_desktop chatgpt "ChatGPT" user-available-symbolic io.github.soltros.CosmicChatGPT
 write_desktop gemini "Gemini" user-available-symbolic io.github.soltros.CosmicGemini
 
+gjs_bin="$(command -v gjs)"
+write_web_desktop() {
+  local name="$1" title="$2" icon="$3" id="$4"
+  cat > "$app_dir/$id.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$title
+Comment=$title embedded WebKit application
+Exec=$gjs_bin "$data_home/cosmic-applets/ai-webview.js" $name
+Icon=$icon
+StartupWMClass=$id
+Terminal=false
+Categories=Network;WebBrowser;
+EOF
+}
+
+write_web_desktop chatgpt "ChatGPT" internet-web-browser io.github.soltros.CosmicChatGPT.Web
+write_web_desktop gemini "Gemini" gemini io.github.soltros.CosmicGemini.Web
+
 if command -v update-desktop-database >/dev/null; then
   update-desktop-database "$app_dir" || true
 fi
