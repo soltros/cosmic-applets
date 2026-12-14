@@ -1,4 +1,147 @@
 use std::process::Command;
+use serde::{Deserialize, Serialize};
+
+const DRAWER_APP_ID: &str = "io.github.soltros.CosmicAppletDrawer";
+
+#[derive(Debug, Clone)]
+pub struct DrawerApplet {
+    pub profile: String,
+    pub area: String,
+    pub id: String,
+    pub name: String,
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HiddenApplet {
+    profile: String,
+    area: String,
+    index: usize,
+    id: String,
+}
+
+fn drawer_state_path() -> std::path::PathBuf {
+    std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share")))
+        .unwrap_or_else(|| std::path::PathBuf::from(".local/share"))
+        .join("cosmic-applets/drawer-hidden.json")
+}
+
+fn read_hidden() -> Vec<HiddenApplet> {
+    std::fs::read(drawer_state_path()).ok()
+        .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+}
+
+fn write_hidden(hidden: &[HiddenApplet]) -> Result<(), String> {
+    let path = drawer_state_path();
+    let parent = path.parent().ok_or_else(|| "Invalid applet drawer state path".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let data = serde_json::to_vec_pretty(hidden).map_err(|error| error.to_string())?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, data).map_err(|error| error.to_string())?;
+    std::fs::rename(temporary, path).map_err(|error| error.to_string())
+}
+
+fn panel_entries() -> Vec<String> {
+    use cosmic::cosmic_config::ConfigGet;
+    cosmic::cosmic_config::Config::new("com.system76.CosmicPanel", 1)
+        .and_then(|config| config.get::<Vec<String>>("entries"))
+        .unwrap_or_else(|_| vec!["Panel".into(), "Dock".into()])
+}
+
+fn applet_name(id: &str) -> String {
+    let desktop_file = format!("{id}.desktop");
+    let mut dirs = Vec::new();
+    if let Some(path) = std::env::var_os("XDG_DATA_HOME") {
+        dirs.push(std::path::PathBuf::from(path).join("applications"));
+    } else if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(std::path::PathBuf::from(home).join(".local/share/applications"));
+    }
+    for path in std::env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into()).to_string_lossy().split(':') {
+        dirs.push(std::path::PathBuf::from(path).join("applications"));
+    }
+    for dir in dirs {
+        let path = dir.join(&desktop_file);
+        if let Ok(contents) = std::fs::read_to_string(path) {
+            if let Some(name) = contents.lines().find_map(|line| line.strip_prefix("Name=")) {
+                return name.to_owned();
+            }
+        }
+    }
+    id.rsplit('.').next().unwrap_or(id).to_owned()
+}
+
+pub fn drawer_applets() -> Vec<DrawerApplet> {
+    use cosmic::cosmic_config::ConfigGet;
+    let hidden = read_hidden();
+    let mut items = Vec::new();
+    for profile in panel_entries() {
+        let Ok(config) = cosmic::cosmic_config::Config::new(&format!("com.system76.CosmicPanel.{profile}"), 1) else { continue };
+        let center = config.get::<Option<Vec<String>>>("plugins_center").ok().flatten().unwrap_or_default();
+        for id in center {
+            if id != DRAWER_APP_ID {
+                items.push(DrawerApplet { profile: profile.clone(), area: "center".into(), name: applet_name(&id), id, visible: true });
+            }
+        }
+        if let Ok(Some((left, right))) = config.get::<Option<(Vec<String>, Vec<String>)>>("plugins_wings") {
+            for (area, list) in [("left", left), ("right", right)] {
+                for id in list {
+                    if id != DRAWER_APP_ID {
+                        items.push(DrawerApplet { profile: profile.clone(), area: area.into(), name: applet_name(&id), id, visible: true });
+                    }
+                }
+            }
+        }
+    }
+    for item in hidden {
+        if !items.iter().any(|active| active.profile == item.profile && active.area == item.area && active.id == item.id) {
+            items.push(DrawerApplet { profile: item.profile, area: item.area, name: applet_name(&item.id), id: item.id, visible: false });
+        }
+    }
+    items.sort_by(|a, b| (&a.profile, &a.area, &a.name).cmp(&(&b.profile, &b.area, &b.name)));
+    items
+}
+
+pub fn set_drawer_applet(profile: &str, area: &str, id: &str, visible: bool) -> Result<(), String> {
+    use cosmic::cosmic_config::{ConfigGet, ConfigSet};
+    let config = cosmic::cosmic_config::Config::new(&format!("com.system76.CosmicPanel.{profile}"), 1)
+        .map_err(|error| error.to_string())?;
+    let mut hidden = read_hidden();
+    if area == "center" {
+        let mut plugins = config.get::<Option<Vec<String>>>("plugins_center").map_err(|error| error.to_string())?.unwrap_or_default();
+        if visible {
+            if !plugins.iter().any(|plugin| plugin == id) {
+                let saved = hidden.iter().position(|item| item.profile == profile && item.area == area && item.id == id)
+                    .map(|index| hidden.remove(index));
+                let index = saved.map(|item| item.index).unwrap_or(plugins.len()).min(plugins.len());
+                plugins.insert(index, id.to_owned());
+            }
+        } else if let Some(index) = plugins.iter().position(|plugin| plugin == id) {
+            plugins.remove(index);
+            hidden.retain(|item| !(item.profile == profile && item.area == area && item.id == id));
+            hidden.push(HiddenApplet { profile: profile.to_owned(), area: area.to_owned(), index, id: id.to_owned() });
+        }
+        config.set("plugins_center", Some(plugins)).map_err(|error| error.to_string())?;
+    } else {
+        let mut wings = config.get::<Option<(Vec<String>, Vec<String>)>>("plugins_wings")
+            .map_err(|error| error.to_string())?.unwrap_or_default();
+        let list = if area == "left" { &mut wings.0 } else if area == "right" { &mut wings.1 } else { return Err("Unknown panel area".into()); };
+        if visible {
+            if !list.iter().any(|plugin| plugin == id) {
+                let saved = hidden.iter().position(|item| item.profile == profile && item.area == area && item.id == id)
+                    .map(|index| hidden.remove(index));
+                let index = saved.map(|item| item.index).unwrap_or(list.len()).min(list.len());
+                list.insert(index, id.to_owned());
+            }
+        } else if let Some(index) = list.iter().position(|plugin| plugin == id) {
+            list.remove(index);
+            hidden.retain(|item| !(item.profile == profile && item.area == area && item.id == id));
+            hidden.push(HiddenApplet { profile: profile.to_owned(), area: area.to_owned(), index, id: id.to_owned() });
+        }
+        config.set("plugins_wings", Some(wings)).map_err(|error| error.to_string())?;
+    }
+    write_hidden(&hidden)
+}
 
 pub fn tailscale_details() -> (String, Vec<String>) {
     let output = Command::new("tailscale").args(["status", "--json"]).output();
@@ -69,6 +212,7 @@ macro_rules! applet {
             file_path: String,
             recipient: String,
             inhibit_pid: Option<u32>,
+            drawer_items: Vec<soltros_cosmic_applets::DrawerApplet>,
         }
         #[derive(Debug, Clone)]
         enum Message {
@@ -83,6 +227,7 @@ macro_rules! applet {
             SendFile,
             Caffeine,
             OpenUrl(&'static str),
+            DrawerToggle { profile: String, area: String, id: String, visible: bool },
         }
         impl cosmic::Application for $app {
             type Executor = cosmic::executor::Default;
@@ -96,7 +241,8 @@ macro_rules! applet {
                     let (status, devices) = soltros_cosmic_applets::tailscale_details();
                     (status, devices, soltros_cosmic_applets::tailscale_operator_matches_user())
                 } else { (String::new(), Vec::new(), true) };
-                (Self { core, popup: None, status, devices, operator_ok, exit_node: String::new(), file_path: String::new(), recipient: String::new(), inhibit_pid: None }, cosmic::Task::none())
+                let drawer_items = if $kind == "drawer" { soltros_cosmic_applets::drawer_applets() } else { Vec::new() };
+                (Self { core, popup: None, status, devices, operator_ok, exit_node: String::new(), file_path: String::new(), recipient: String::new(), inhibit_pid: None, drawer_items }, cosmic::Task::none())
             }
             fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Message> { Some(Message::PopupClosed(id)) }
             fn view(&self) -> cosmic::Element<'_, Message> {
@@ -147,6 +293,22 @@ macro_rules! applet {
                 } else if $kind == "caffeine" {
                     content = content.push(widget::text(if self.inhibit_pid.is_some() { "Preventing idle and sleep" } else { "Allow normal idle and sleep behavior" }));
                     content = content.push(widget::button::suggested(if self.inhibit_pid.is_some() { "Turn off Caffeine" } else { "Keep awake" }).on_press(Message::Caffeine));
+                } else if $kind == "drawer" {
+                    let mut section = widget::settings::section().title("Panel and dock applets");
+                    if self.drawer_items.is_empty() {
+                        section = section.add(widget::text("No applets found in the active panel or dock."));
+                    } else {
+                        for item in &self.drawer_items {
+                            let profile = item.profile.clone();
+                            let area = item.area.clone();
+                            let id = item.id.clone();
+                            let label = format!("{} · {} {}", item.name, item.profile, item.area);
+                            let toggle = widget::toggler(item.visible).on_toggle(move |visible| Message::DrawerToggle { profile: profile.clone(), area: area.clone(), id: id.clone(), visible });
+                            section = section.add(widget::settings::item(label, toggle));
+                        }
+                    }
+                    content = content.push(section);
+                    if !self.status.is_empty() { content = content.push(widget::text(self.status.clone())); }
                 } else {
                     content = content.push(widget::text("Chat with the service in its own WebKit window."));
                     content = content.push(widget::button::suggested("Open chat").on_press(Message::OpenUrl($kind)));
@@ -177,6 +339,12 @@ macro_rules! applet {
                         if self.inhibit_pid.is_none() { self.status = "Could not start systemd-inhibit".into(); }
                     },
                     Message::OpenUrl(service) => soltros_cosmic_applets::open_ai_window(service),
+                    Message::DrawerToggle { profile, area, id, visible } => {
+                        match soltros_cosmic_applets::set_drawer_applet(&profile, &area, &id, visible) {
+                            Ok(()) => { self.drawer_items = soltros_cosmic_applets::drawer_applets(); self.status.clear(); }
+                            Err(error) => self.status = format!("Could not update panel layout: {error}"),
+                        }
+                    }
                 }
                 cosmic::Task::none()
             }

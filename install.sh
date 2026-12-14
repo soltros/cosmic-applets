@@ -27,7 +27,7 @@ bin_dir="$HOME/.local/bin"
 app_dir="$data_home/applications"
 install -d "$bin_dir" "$app_dir"
 
-for name in tailscale caffeine chatgpt gemini; do
+for name in tailscale caffeine chatgpt gemini drawer; do
   install -m 755 "target/release/cosmic-applet-$name" "$bin_dir/cosmic-applet-$name"
 done
 install -d "$data_home/cosmic-applets"
@@ -54,6 +54,7 @@ write_desktop tailscale "Tailscale" network-vpn-symbolic io.github.soltros.Cosmi
 write_desktop caffeine "Caffeine" display-brightness-symbolic io.github.soltros.CosmicCaffeine
 write_desktop chatgpt "ChatGPT" user-available-symbolic io.github.soltros.CosmicChatGPT
 write_desktop gemini "Gemini" user-available-symbolic io.github.soltros.CosmicGemini
+write_desktop drawer "Applet Drawer" view-grid-symbolic io.github.soltros.CosmicAppletDrawer
 
 gjs_bin="$(command -v gjs)"
 write_web_desktop() {

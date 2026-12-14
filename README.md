@@ -1,7 +1,7 @@
 # COSMIC applets
 
-Four native COSMIC panel applets built with libcosmic: Tailscale, Caffeine,
-ChatGPT, and Gemini. The project follows the official
+Five native COSMIC panel applets built with libcosmic: Tailscale, Caffeine,
+ChatGPT, Gemini, and Applet Drawer. The project follows the official
 [COSMIC applet template](https://github.com/pop-os/cosmic-applet-template).
 
 ## Applets
@@ -10,6 +10,8 @@ ChatGPT, and Gemini. The project follows the official
   toggles the connection, selects an exit node, and sends files with
   `tailscale file cp`.
 - **Caffeine** holds a `systemd-inhibit` idle/sleep lock while enabled.
+- **Applet Drawer** hides and restores applets in the active COSMIC panel and
+  dock, saving each applet's original position.
 - **ChatGPT** and **Gemini** open app-owned GTK windows with embedded WebKitGTK
   views. They do not launch the default browser.
 
