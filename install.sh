@@ -13,10 +13,10 @@ if ! command -v pacman >/dev/null; then
   exit 1
 fi
 
-if ! command -v cargo >/dev/null || ! pkg-config --exists wayland-client xkbcommon 2>/dev/null; then
+if ! command -v cargo >/dev/null || ! command -v gjs >/dev/null || ! pkg-config --exists wayland-client xkbcommon webkitgtk-6.0 2>/dev/null; then
   echo "Installing Rust and COSMIC build dependencies with pacman..."
   sudo pacman -S --needed --noconfirm base-devel rust cargo pkgconf wayland libxkbcommon \
-    libinput libxkbcommon-x11 fontconfig freetype2 mesa libglvnd systemd
+    libinput libxkbcommon-x11 fontconfig freetype2 mesa libglvnd systemd webkitgtk-6.0 gjs
 fi
 
 echo "Building COSMIC applets (first build can take several minutes)..."
@@ -30,6 +30,8 @@ install -d "$bin_dir" "$app_dir"
 for name in tailscale caffeine chatgpt gemini; do
   install -m 755 "target/release/cosmic-applet-$name" "$bin_dir/cosmic-applet-$name"
 done
+install -d "$data_home/cosmic-applets"
+install -m 644 data/ai-webview.js "$data_home/cosmic-applets/ai-webview.js"
 
 write_desktop() {
   local name="$1" title="$2" icon="$3" id="$4"

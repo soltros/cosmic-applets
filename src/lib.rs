@@ -1,26 +1,43 @@
 use std::process::Command;
 
-pub fn tailscale_status() -> String {
+pub fn tailscale_details() -> (String, Vec<String>) {
     let output = Command::new("tailscale").args(["status", "--json"]).output();
-    let Ok(output) = output else { return "Tailscale CLI not found".into() };
-    if !output.status.success() { return String::from_utf8_lossy(&output.stderr).trim().into(); }
+    let Ok(output) = output else { return ("Tailscale CLI not found".into(), Vec::new()) };
+    if !output.status.success() { return (String::from_utf8_lossy(&output.stderr).trim().into(), Vec::new()); }
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
-        return "Could not read Tailscale status".into();
+        return ("Could not read Tailscale status".into(), Vec::new());
     };
     let backend = json["BackendState"].as_str().unwrap_or("Unknown");
     let self_node = &json["Self"];
-    let mut lines = vec![format!("{} · {backend}", self_node["HostName"].as_str().unwrap_or("This device"))];
+    let local_ip = self_node["TailscaleIPs"].as_array().and_then(|ips| ips.first()).and_then(|ip| ip.as_str()).unwrap_or("No Tailscale IP");
+    let summary = format!("{} · {backend} · {local_ip}", self_node["HostName"].as_str().unwrap_or("This device"));
+    let mut devices = Vec::new();
     if let Some(peers) = json["Peer"].as_object() {
-        lines.push(format!("{} devices in your tailnet", peers.len()));
-        for peer in peers.values().take(12) {
+        let mut peers: Vec<_> = peers.values().collect();
+        peers.sort_by_key(|peer| (!peer["Online"].as_bool().unwrap_or(false), peer["HostName"].as_str().unwrap_or("Device").to_lowercase()));
+        for peer in peers {
             let hostname = peer["HostName"].as_str().unwrap_or("Device");
             let ip = peer["TailscaleIPs"].as_array().and_then(|ips| ips.first()).and_then(|ip| ip.as_str()).unwrap_or("");
-            let online = if peer["Online"].as_bool().unwrap_or(false) { "● online" } else { "○ offline" };
+            let online = if peer["Online"].as_bool().unwrap_or(false) { "● Online" } else { "○ Offline" };
             let exit_node = if peer["ExitNodeOption"].as_bool().unwrap_or(false) { " · exit node" } else { "" };
-            lines.push(format!("{hostname}  {ip}  {online}{exit_node}"));
+            devices.push(format!("{hostname}  ·  {ip}  ·  {online}{exit_node}"));
         }
     }
-    lines.join("\n")
+    (summary, devices)
+}
+
+pub fn tailscale_operator_matches_user() -> bool {
+    let username = std::env::var("USER").ok().filter(|name| !name.is_empty()).or_else(|| {
+        Command::new("id").arg("-un").output().ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    });
+    let Some(username) = username else { return false };
+    let Ok(output) = Command::new("tailscale").args(["debug", "prefs"]).output() else { return false };
+    if !output.status.success() { return false; }
+    let Ok(prefs) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else { return false; };
+    prefs.get("OperatorUser").or_else(|| prefs.get("operator_user"))
+        .and_then(serde_json::Value::as_str) == Some(username.as_str())
 }
 
 pub fn run(args: &[&str]) -> String {
@@ -31,12 +48,12 @@ pub fn run(args: &[&str]) -> String {
     }
 }
 
-pub fn open_app(url: &str) {
-    for browser in ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"] {
-        if Command::new(browser).arg(format!("--app={url}")).spawn().is_ok() { return; }
-    }
-    if Command::new("firefox").args(["--new-window", url]).spawn().is_ok() { return; }
-    let _ = Command::new("xdg-open").arg(url).spawn();
+pub fn open_ai_window(service: &str) {
+    let script = std::env::current_exe().ok()
+        .and_then(|path| path.parent().map(|dir| dir.join("../share/cosmic-applets/ai-webview.js")))
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| std::path::PathBuf::from("data/ai-webview.js"));
+    let _ = Command::new("gjs").arg(script).arg(service).spawn();
 }
 
 #[macro_export]
@@ -46,6 +63,8 @@ macro_rules! applet {
             core: cosmic::Core,
             popup: Option<cosmic::iced::window::Id>,
             status: String,
+            devices: Vec<String>,
+            operator_ok: bool,
             exit_node: String,
             file_path: String,
             recipient: String,
@@ -73,8 +92,11 @@ macro_rules! applet {
             fn core(&self) -> &cosmic::Core { &self.core }
             fn core_mut(&mut self) -> &mut cosmic::Core { &mut self.core }
             fn init(core: cosmic::Core, _: ()) -> (Self, cosmic::Task<cosmic::Action<Message>>) {
-                let status = if $kind == "tailscale" { soltros_cosmic_applets::tailscale_status() } else { String::new() };
-                (Self { core, popup: None, status, exit_node: String::new(), file_path: String::new(), recipient: String::new(), inhibit_pid: None }, cosmic::Task::none())
+                let (status, devices, operator_ok) = if $kind == "tailscale" {
+                    let (status, devices) = soltros_cosmic_applets::tailscale_details();
+                    (status, devices, soltros_cosmic_applets::tailscale_operator_matches_user())
+                } else { (String::new(), Vec::new(), true) };
+                (Self { core, popup: None, status, devices, operator_ok, exit_node: String::new(), file_path: String::new(), recipient: String::new(), inhibit_pid: None }, cosmic::Task::none())
             }
             fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Message> { Some(Message::PopupClosed(id)) }
             fn view(&self) -> cosmic::Element<'_, Message> {
@@ -84,26 +106,57 @@ macro_rules! applet {
                 use cosmic::widget;
                 let mut content = widget::column(std::iter::empty::<cosmic::Element<'_, Message>>()).spacing(8).padding(12);
                 if $kind == "tailscale" {
-                    content = content.push(widget::text(self.status.clone()));
-                    content = content.push(widget::button::standard("Refresh status").on_press(Message::Refresh));
+                    if !self.operator_ok {
+                        let username = std::env::var("USER").unwrap_or_else(|_| "your-user".into());
+                        let warning = widget::settings::section()
+                            .title("Setup required")
+                            .add(widget::text(format!("This applet may not be able to control Tailscale because the operator is not set to {username}. Run: sudo tailscale set --operator=$USER")));
+                        content = content.push(warning);
+                    }
                     let connect: cosmic::Element<'_, Message> = widget::button::standard("Connect").on_press(Message::Connect(true)).into();
                     let disconnect: cosmic::Element<'_, Message> = widget::button::standard("Disconnect").on_press(Message::Connect(false)).into();
-                    content = content.push(widget::row([connect, disconnect]).spacing(8));
-                    content = content.push(widget::text_input("Exit node hostname", &self.exit_node).on_input(Message::ExitNode));
-                    content = content.push(widget::button::suggested("Use exit node").on_press(Message::ApplyExit));
-                    content = content.push(widget::text_input("File to send (full path)", &self.file_path).on_input(Message::FilePath));
-                    content = content.push(widget::text_input("Recipient device", &self.recipient).on_input(Message::Recipient));
-                    content = content.push(widget::button::suggested("Send file").on_press(Message::SendFile));
+                    let connection = widget::settings::section()
+                        .title("Connection")
+                        .add(widget::settings::item("This device", widget::text(self.status.clone())))
+                        .add(widget::settings::item("Actions", widget::row([connect, disconnect]).spacing(8)))
+                        .add(widget::settings::item("", widget::button::text("Refresh status").on_press(Message::Refresh)));
+                    content = content.push(connection);
+
+                    let mut devices = widget::settings::section().title(format!("Tailnet devices · {}", self.devices.len()));
+                    if self.devices.is_empty() {
+                        devices = devices.add(widget::text("No peer devices found"));
+                    } else {
+                        for device in &self.devices {
+                            devices = devices.add(widget::text(device.clone()));
+                        }
+                    }
+                    content = content.push(devices);
+
+                    let exit_node = widget::settings::section()
+                        .title("Exit node")
+                        .add(widget::text_input("Hostname or Tailscale IP", &self.exit_node).on_input(Message::ExitNode))
+                        .add(widget::button::suggested("Apply exit node").on_press(Message::ApplyExit));
+                    content = content.push(exit_node);
+
+                    let send_file = widget::settings::section()
+                        .title("Send a file")
+                        .add(widget::text_input("File path", &self.file_path).on_input(Message::FilePath))
+                        .add(widget::text_input("Recipient device", &self.recipient).on_input(Message::Recipient))
+                        .add(widget::button::suggested("Send file").on_press(Message::SendFile));
+                    content = content.push(send_file);
                 } else if $kind == "caffeine" {
                     content = content.push(widget::text(if self.inhibit_pid.is_some() { "Preventing idle and sleep" } else { "Allow normal idle and sleep behavior" }));
                     content = content.push(widget::button::suggested(if self.inhibit_pid.is_some() { "Turn off Caffeine" } else { "Keep awake" }).on_press(Message::Caffeine));
                 } else {
-                    let url = if $kind == "chatgpt" { "https://chatgpt.com/" } else { "https://gemini.google.com/" };
-                    content = content.push(widget::text("Open in a dedicated browser app window."));
-                    content = content.push(widget::button::suggested("Open window").on_press(Message::OpenUrl(url)));
+                    content = content.push(widget::text("Chat with the service in its own WebKit window."));
+                    content = content.push(widget::button::suggested("Open chat").on_press(Message::OpenUrl($kind)));
                 }
                 if !self.status.is_empty() && $kind != "tailscale" { content = content.push(widget::text(self.status.clone())); }
-                self.core.applet.popup_container(content).into()
+                if $kind == "tailscale" {
+                    self.core.applet.popup_container(widget::scrollable(content)).into()
+                } else {
+                    self.core.applet.popup_container(content).into()
+                }
             }
             fn update(&mut self, message: Message) -> cosmic::Task<cosmic::Action<Message>> {
                 match message {
@@ -112,18 +165,18 @@ macro_rules! applet {
                         cosmic::iced::platform_specific::shell::wayland::commands::popup::get_popup(self.core.applet.get_popup_settings(self.core.main_window_id().unwrap(), id, None, None, None))
                     },
                     Message::PopupClosed(id) => if self.popup == Some(id) { self.popup = None; },
-                    Message::Refresh => self.status = soltros_cosmic_applets::tailscale_status(),
-                    Message::Connect(up) => { self.status = soltros_cosmic_applets::run(if up { &["tailscale", "up"] } else { &["tailscale", "down"] }); },
+                    Message::Refresh => { (self.status, self.devices) = soltros_cosmic_applets::tailscale_details(); self.operator_ok = soltros_cosmic_applets::tailscale_operator_matches_user(); },
+                    Message::Connect(up) => { let _ = soltros_cosmic_applets::run(if up { &["tailscale", "up"] } else { &["tailscale", "down"] }); (self.status, self.devices) = soltros_cosmic_applets::tailscale_details(); self.operator_ok = soltros_cosmic_applets::tailscale_operator_matches_user(); },
                     Message::ExitNode(node) => self.exit_node = node,
                     Message::FilePath(path) => self.file_path = path,
                     Message::Recipient(name) => self.recipient = name,
-                    Message::ApplyExit => { self.status = if self.exit_node.trim().is_empty() { soltros_cosmic_applets::run(&["tailscale", "set", "--exit-node="]) } else { let arg = format!("--exit-node={}", self.exit_node.trim()); soltros_cosmic_applets::run(&["tailscale", "set", &arg]) }; },
+                    Message::ApplyExit => { let result = if self.exit_node.trim().is_empty() { soltros_cosmic_applets::run(&["tailscale", "set", "--exit-node="]) } else { let arg = format!("--exit-node={}", self.exit_node.trim()); soltros_cosmic_applets::run(&["tailscale", "set", &arg]) }; if !result.is_empty() { self.status = result; } },
                     Message::SendFile => { if !self.file_path.trim().is_empty() && !self.recipient.trim().is_empty() { let target = format!("{}:", self.recipient.trim()); self.status = soltros_cosmic_applets::run(&["tailscale", "file", "cp", self.file_path.trim(), &target]); } else { self.status = "Enter a file path and recipient device".into(); } },
                     Message::Caffeine => if let Some(pid) = self.inhibit_pid.take() { let _ = std::process::Command::new("kill").arg(pid.to_string()).status(); } else {
                         self.inhibit_pid = std::process::Command::new("systemd-inhibit").args(["--what=idle:sleep", "--mode=block", "--why=Caffeine applet", "sleep", "infinity"]).spawn().ok().map(|child| child.id());
                         if self.inhibit_pid.is_none() { self.status = "Could not start systemd-inhibit".into(); }
                     },
-                    Message::OpenUrl(url) => soltros_cosmic_applets::open_app(url),
+                    Message::OpenUrl(service) => soltros_cosmic_applets::open_ai_window(service),
                 }
                 cosmic::Task::none()
             }

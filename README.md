@@ -10,13 +10,13 @@ ChatGPT, and Gemini. The project follows the official
   toggles the connection, selects an exit node, and sends files with
   `tailscale file cp`.
 - **Caffeine** holds a `systemd-inhibit` idle/sleep lock while enabled.
-- **ChatGPT** and **Gemini** open their sites in an isolated browser app window
-  (Chromium/Chrome app mode when available; otherwise the default browser).
+- **ChatGPT** and **Gemini** open app-owned GTK windows with embedded WebKitGTK
+  views. They do not launch the default browser.
 
 The Tailscale daemon and CLI must be installed and authorized. `tailscale file
 cp` follows Tailscale's normal file-drop behavior; the recipient must be online
-and able to receive files. AI applets use the user's existing browser session;
-they do not request API keys.
+and able to receive files. AI applets use an embedded WebKitGTK profile and do
+not request API keys. Sign in from each app's window on first use.
 
 ## Build
 
