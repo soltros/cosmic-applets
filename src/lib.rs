@@ -82,25 +82,25 @@ macro_rules! applet {
             }
             fn view_window(&self, _: cosmic::iced::window::Id) -> cosmic::Element<'_, Message> {
                 use cosmic::widget;
-                let mut content = widget::column().spacing(8).padding(12);
+                let mut content = widget::column(std::iter::empty::<cosmic::Element<'_, Message>>()).spacing(8).padding(12);
                 if $kind == "tailscale" {
                     content = content.push(widget::text(self.status.clone()));
-                    content = content.push(widget::button("Refresh status").on_press(Message::Refresh));
-                    content = content.push(widget::row().spacing(8)
-                        .push(widget::button("Connect").on_press(Message::Connect(true)))
-                        .push(widget::button("Disconnect").on_press(Message::Connect(false))));
+                    content = content.push(widget::button::standard("Refresh status").on_press(Message::Refresh));
+                    let connect: cosmic::Element<'_, Message> = widget::button::standard("Connect").on_press(Message::Connect(true)).into();
+                    let disconnect: cosmic::Element<'_, Message> = widget::button::standard("Disconnect").on_press(Message::Connect(false)).into();
+                    content = content.push(widget::row([connect, disconnect]).spacing(8));
                     content = content.push(widget::text_input("Exit node hostname", &self.exit_node).on_input(Message::ExitNode));
-                    content = content.push(widget::button("Use exit node").on_press(Message::ApplyExit));
+                    content = content.push(widget::button::suggested("Use exit node").on_press(Message::ApplyExit));
                     content = content.push(widget::text_input("File to send (full path)", &self.file_path).on_input(Message::FilePath));
                     content = content.push(widget::text_input("Recipient device", &self.recipient).on_input(Message::Recipient));
-                    content = content.push(widget::button("Send file").on_press(Message::SendFile));
+                    content = content.push(widget::button::suggested("Send file").on_press(Message::SendFile));
                 } else if $kind == "caffeine" {
                     content = content.push(widget::text(if self.inhibit_pid.is_some() { "Preventing idle and sleep" } else { "Allow normal idle and sleep behavior" }));
-                    content = content.push(widget::button(if self.inhibit_pid.is_some() { "Turn off Caffeine" } else { "Keep awake" }).on_press(Message::Caffeine));
+                    content = content.push(widget::button::suggested(if self.inhibit_pid.is_some() { "Turn off Caffeine" } else { "Keep awake" }).on_press(Message::Caffeine));
                 } else {
                     let url = if $kind == "chatgpt" { "https://chatgpt.com/" } else { "https://gemini.google.com/" };
                     content = content.push(widget::text("Open in a dedicated browser app window."));
-                    content = content.push(widget::button("Open window").on_press(Message::OpenUrl(url)));
+                    content = content.push(widget::button::suggested("Open window").on_press(Message::OpenUrl(url)));
                 }
                 if !self.status.is_empty() && $kind != "tailscale" { content = content.push(widget::text(self.status.clone())); }
                 self.core.applet.popup_container(content).into()
