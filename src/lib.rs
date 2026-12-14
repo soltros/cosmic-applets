@@ -143,14 +143,15 @@ pub fn set_drawer_applet(profile: &str, area: &str, id: &str, visible: bool) -> 
     write_hidden(&hidden)
 }
 
-pub fn tailscale_details() -> (String, Vec<String>) {
+pub fn tailscale_details() -> (String, Vec<String>, bool) {
     let output = Command::new("tailscale").args(["status", "--json"]).output();
-    let Ok(output) = output else { return ("Tailscale CLI not found".into(), Vec::new()) };
-    if !output.status.success() { return (String::from_utf8_lossy(&output.stderr).trim().into(), Vec::new()); }
+    let Ok(output) = output else { return ("Tailscale CLI not found".into(), Vec::new(), false) };
+    if !output.status.success() { return (String::from_utf8_lossy(&output.stderr).trim().into(), Vec::new(), false); }
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
-        return ("Could not read Tailscale status".into(), Vec::new());
+        return ("Could not read Tailscale status".into(), Vec::new(), false);
     };
     let backend = json["BackendState"].as_str().unwrap_or("Unknown");
+    let connected = backend == "Running";
     let self_node = &json["Self"];
     let local_ip = self_node["TailscaleIPs"].as_array().and_then(|ips| ips.first()).and_then(|ip| ip.as_str()).unwrap_or("No Tailscale IP");
     let summary = format!("{} · {backend} · {local_ip}", self_node["HostName"].as_str().unwrap_or("This device"));
@@ -166,7 +167,7 @@ pub fn tailscale_details() -> (String, Vec<String>) {
             devices.push(format!("{hostname}  ·  {ip}  ·  {online}{exit_node}"));
         }
     }
-    (summary, devices)
+    (summary, devices, connected)
 }
 
 pub fn tailscale_operator_matches_user() -> bool {
@@ -207,6 +208,7 @@ macro_rules! applet {
             popup: Option<cosmic::iced::window::Id>,
             status: String,
             devices: Vec<String>,
+            connected: bool,
             operator_ok: bool,
             exit_node: String,
             file_path: String,
@@ -237,12 +239,12 @@ macro_rules! applet {
             fn core(&self) -> &cosmic::Core { &self.core }
             fn core_mut(&mut self) -> &mut cosmic::Core { &mut self.core }
             fn init(core: cosmic::Core, _: ()) -> (Self, cosmic::Task<cosmic::Action<Message>>) {
-                let (status, devices, operator_ok) = if $kind == "tailscale" {
-                    let (status, devices) = soltros_cosmic_applets::tailscale_details();
-                    (status, devices, soltros_cosmic_applets::tailscale_operator_matches_user())
-                } else { (String::new(), Vec::new(), true) };
+                let (status, devices, connected, operator_ok) = if $kind == "tailscale" {
+                    let (status, devices, connected) = soltros_cosmic_applets::tailscale_details();
+                    (status, devices, connected, soltros_cosmic_applets::tailscale_operator_matches_user())
+                } else { (String::new(), Vec::new(), false, true) };
                 let drawer_items = if $kind == "drawer" { soltros_cosmic_applets::drawer_applets() } else { Vec::new() };
-                (Self { core, popup: None, status, devices, operator_ok, exit_node: String::new(), file_path: String::new(), recipient: String::new(), inhibit_pid: None, drawer_items }, cosmic::Task::none())
+                (Self { core, popup: None, status, devices, connected, operator_ok, exit_node: String::new(), file_path: String::new(), recipient: String::new(), inhibit_pid: None, drawer_items }, cosmic::Task::none())
             }
             fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Message> { Some(Message::PopupClosed(id)) }
             fn view(&self) -> cosmic::Element<'_, Message> {
@@ -259,12 +261,10 @@ macro_rules! applet {
                             .add(widget::text(format!("This applet may not be able to control Tailscale because the operator is not set to {username}. Run: sudo tailscale set --operator=$USER")));
                         content = content.push(warning);
                     }
-                    let connect: cosmic::Element<'_, Message> = widget::button::standard("Connect").on_press(Message::Connect(true)).into();
-                    let disconnect: cosmic::Element<'_, Message> = widget::button::standard("Disconnect").on_press(Message::Connect(false)).into();
                     let connection = widget::settings::section()
                         .title("Connection")
                         .add(widget::settings::item("This device", widget::text(self.status.clone())))
-                        .add(widget::settings::item("Actions", widget::row([connect, disconnect]).spacing(8)))
+                        .add(widget::settings::item("Actions", widget::button::suggested(if self.connected { "Disconnect" } else { "Connect" }).on_press(Message::Connect(!self.connected))))
                         .add(widget::settings::item("", widget::button::text("Refresh status").on_press(Message::Refresh)));
                     content = content.push(connection);
 
@@ -327,8 +327,8 @@ macro_rules! applet {
                         cosmic::iced::platform_specific::shell::wayland::commands::popup::get_popup(self.core.applet.get_popup_settings(self.core.main_window_id().unwrap(), id, None, None, None))
                     },
                     Message::PopupClosed(id) => if self.popup == Some(id) { self.popup = None; },
-                    Message::Refresh => { (self.status, self.devices) = soltros_cosmic_applets::tailscale_details(); self.operator_ok = soltros_cosmic_applets::tailscale_operator_matches_user(); },
-                    Message::Connect(up) => { let _ = soltros_cosmic_applets::run(if up { &["tailscale", "up"] } else { &["tailscale", "down"] }); (self.status, self.devices) = soltros_cosmic_applets::tailscale_details(); self.operator_ok = soltros_cosmic_applets::tailscale_operator_matches_user(); },
+                    Message::Refresh => { (self.status, self.devices, self.connected) = soltros_cosmic_applets::tailscale_details(); self.operator_ok = soltros_cosmic_applets::tailscale_operator_matches_user(); },
+                    Message::Connect(up) => { let _ = soltros_cosmic_applets::run(if up { &["tailscale", "up"] } else { &["tailscale", "down"] }); (self.status, self.devices, self.connected) = soltros_cosmic_applets::tailscale_details(); self.operator_ok = soltros_cosmic_applets::tailscale_operator_matches_user(); },
                     Message::ExitNode(node) => self.exit_node = node,
                     Message::FilePath(path) => self.file_path = path,
                     Message::Recipient(name) => self.recipient = name,
