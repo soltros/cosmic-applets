@@ -28,3 +28,7 @@ path = "src/bin/gemini.rs"
 [[bin]]
 name = "cosmic-applet-drawer"
 path = "src/bin/drawer.rs"
+
+[[bin]]
+name = "cosmic-applet-launch-hub"
+path = "src/bin/launch_hub.rs"

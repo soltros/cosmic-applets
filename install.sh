@@ -27,7 +27,7 @@ bin_dir="$HOME/.local/bin"
 app_dir="$data_home/applications"
 install -d "$bin_dir" "$app_dir"
 
-for name in tailscale caffeine chatgpt gemini drawer; do
+for name in tailscale caffeine chatgpt gemini drawer launch-hub; do
   install -m 755 "target/release/cosmic-applet-$name" "$bin_dir/cosmic-applet-$name"
 done
 install -d "$data_home/cosmic-applets"
@@ -45,7 +45,7 @@ Icon=$icon
 Terminal=false
 NoDisplay=true
 X-CosmicApplet=true
-X-CosmicHoverPopup=Auto
+${5:-X-CosmicHoverPopup=Auto}
 X-OverflowPriority=10
 EOF
 }
@@ -55,6 +55,7 @@ write_desktop caffeine "Caffeine" display-brightness-symbolic io.github.soltros.
 write_desktop chatgpt "ChatGPT" user-available-symbolic io.github.soltros.CosmicChatGPT
 write_desktop gemini "Gemini" user-available-symbolic io.github.soltros.CosmicGemini
 write_desktop drawer "Applet Drawer" view-grid-symbolic io.github.soltros.CosmicAppletDrawer
+write_desktop launch-hub "Launch Hub" view-app-grid-symbolic io.github.soltros.CosmicLaunchHub X-HostWaylandDisplay=true
 
 gjs_bin="$(command -v gjs)"
 write_web_desktop() {
@@ -79,5 +80,5 @@ if command -v update-desktop-database >/dev/null; then
   update-desktop-database "$app_dir" || true
 fi
 
-echo "Installed to $bin_dir and $app_dir. Open COSMIC Settings → Desktop → Panel → Applets and add the four applets."
+echo "Installed to $bin_dir and $app_dir. Open COSMIC Settings → Desktop → Panel → Applets and add the applets you want."
 echo "If the applets do not appear yet, log out and back in, then check the Applets list again."

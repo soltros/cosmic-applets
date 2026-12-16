@@ -1,11 +1,13 @@
 # COSMIC applets
 
-Five native COSMIC panel applets built with libcosmic: Tailscale, Caffeine,
-ChatGPT, Gemini, and Applet Drawer. The project follows the official
+Six native COSMIC panel applets built with libcosmic: Tailscale, Caffeine,
+ChatGPT, Gemini, Applet Drawer, and Launch Hub. The project follows the official
 [COSMIC applet template](https://github.com/pop-os/cosmic-applet-template).
 
 ## Applets
 
+- **Launch Hub** opens Applications on left-click and Launcher on right-click.
+  Add it to the panel, then remove the separate App Library and Launcher buttons.
 - **Tailscale** reads `tailscale status --json`, displays this device and peers,
   toggles the connection, selects an exit node, and sends files with
   `tailscale file cp`.
