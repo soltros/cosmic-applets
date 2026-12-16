@@ -1,0 +1,17 @@
+launch-hub apps/app-launcher
+smart-tray apps/systemtray
+drawer apps/mate-panel-drawer
+tailscale apps/tailscale apps/preferences-system-network
+chatgpt apps/chatgpt apps/internet-chat
+gemini apps/google-gemini apps/internet-chat
+caffeine apps/caffeine
+quick apps/preferences-system
+places places/folder
+windows apps/preferences-system-windows
+clipboard apps/klipper
+updates apps/system-software-update
+monitor apps/utilities-system-monitor
+mixer apps/multimedia-volume-control
+commands apps/utilities-terminal
+devices devices/drive-removable-media
+profiles apps/workspace-switcher

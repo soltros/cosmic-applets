@@ -720,20 +720,18 @@ impl cosmic::Application for App {
 
     fn view(&self) -> cosmic::Element<'_, Msg> {
         let a = &self.core.applet;
-        let arrow = a
-            .icon_button(match a.anchor {
-                PanelAnchor::Bottom => "go-up-symbolic",
-                PanelAnchor::Left => "go-next-symbolic",
-                PanelAnchor::Right => "go-previous-symbolic",
-                PanelAnchor::Top => "go-down-symbolic",
-            })
+        let tray = a
+            .icon_button_from_handle(soltros_cosmic_applets::icons::panel_icon(
+                "smart-tray",
+                "mail-inbox-symbolic",
+            ))
             .on_press(Msg::ToggleOverflow);
         let children = self
             .ordered()
             .into_iter()
             .take(self.limit())
             .map(|id| self.icon(id))
-            .chain(std::iter::once(arrow.into()));
+            .chain(std::iter::once(tray.into()));
         let content: Element<'_, Msg> = if a.is_horizontal() {
             iced::widget::row(children).into()
         } else {

@@ -192,7 +192,9 @@ impl cosmic::Application for Tool {
         }
         self.core
             .applet
-            .icon_button(&self.icon)
+            .icon_button_from_handle(soltros_cosmic_applets::icons::panel_icon(
+                &self.kind, &self.icon,
+            ))
             .on_press(Msg::Toggle)
             .into()
     }

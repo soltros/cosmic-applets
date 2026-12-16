@@ -1,3 +1,4 @@
+pub mod icons;
 use std::process::Command;
 use serde::{Deserialize, Serialize};
 
@@ -248,7 +249,7 @@ macro_rules! applet {
             }
             fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Message> { Some(Message::PopupClosed(id)) }
             fn view(&self) -> cosmic::Element<'_, Message> {
-                self.core.applet.icon_button($icon).on_press(Message::TogglePopup).into()
+                self.core.applet.icon_button_from_handle($crate::icons::panel_icon($kind,$icon)).on_press(Message::TogglePopup).into()
             }
             fn view_window(&self, _: cosmic::iced::window::Id) -> cosmic::Element<'_, Message> {
                 use cosmic::widget;

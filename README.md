@@ -3,6 +3,8 @@
 Seventeen COSMIC panel applets built with libcosmic. The project follows the official
 [COSMIC applet template](https://github.com/pop-os/cosmic-applet-template).
 
+The applets prefer full-color Papirus icons when installed and fall back to the desktop theme. On Arch, the optional package is `papirus-icon-theme`. Rerun `./install.sh` after adding Papirus to refresh the Settings icons.
+
 ## Smart Tray
 
 Run `./install.sh` on Arch and open **COSMIC Settings → Desktop → Panel → Applets**.
@@ -11,7 +13,7 @@ from the panel to avoid duplicate icons. Keep the system package installed
 because it provides COSMIC’s StatusNotifierWatcher service. To switch back,
 restore the stock applet and remove Smart Tray.
 
-Click the arrow to see hidden icons. Left-click activates an application or
+Click the tray icon to see hidden icons. Left-click activates an application or
 opens its menu. Right-click opens its exported menu. Under **Configure tray**,
 click a running application's mode to cycle through the following choices.
 
@@ -92,7 +94,7 @@ wl-paste --type image --watch cliphist store
 
 ## Other applets
 
-- **Launch Hub** opens Applications on left-click and Launcher on right-click.
+- **Launch Hub** opens Applications on left-click and Launcher on right-click or middle-click.
   Add it to the panel, then remove the separate App Library and Launcher buttons.
 - **Tailscale** reads `tailscale status --json`, displays this device and peers,
   toggles the connection, selects an exit node, and sends files with

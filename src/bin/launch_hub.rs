@@ -9,6 +9,19 @@ fn main() -> cosmic::iced::Result {
     cosmic::applet::run::<LaunchHub>(())
 }
 
+enum Target {
+    Applications,
+    Launcher,
+}
+impl Target {
+    fn endpoint(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Applications => ("CosmicAppLibrary", "cosmic-app-library"),
+            Self::Launcher => ("CosmicLauncher", "cosmic-launcher"),
+        }
+    }
+}
+
 struct LaunchHub {
     core: Core,
 }
@@ -37,14 +50,33 @@ impl cosmic::Application for LaunchHub {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        let program = match message {
-            Message::Applications => "cosmic-app-library",
-            Message::Launcher => "cosmic-launcher",
+        let target = match message {
+            Message::Applications => Target::Applications,
+            Message::Launcher => Target::Launcher,
             Message::Surface(action) => {
                 return cosmic::task::message(cosmic::Action::Surface(action));
             }
         };
         std::thread::spawn(move || {
+            let (service, program) = target.endpoint();
+            let destination = format!("com.system76.{service}");
+            let path = format!("/com/system76/{service}");
+            let result = Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    &destination,
+                    "--object-path",
+                    &path,
+                    "--method",
+                    "org.freedesktop.DbusActivation.Activate",
+                    "{}",
+                ])
+                .output();
+            if result.is_ok_and(|out| out.status.success()) {
+                return;
+            }
             // Connect to the desktop via WAYLAND_DISPLAY, outside the panel's nested compositor.
             match Command::new(program)
                 .env_remove("WAYLAND_SOCKET")
@@ -61,13 +93,23 @@ impl cosmic::Application for LaunchHub {
 
     fn view(&self) -> Element<'_, Message> {
         let applet = &self.core.applet;
-        let button = applet
-            .icon_button("view-app-grid-symbolic")
-            .on_press(Message::Applications);
-        let area = widget::mouse_area(button).on_right_press(Message::Launcher);
+        let icon = soltros_cosmic_applets::icons::panel_icon("launch-hub", "applications-other");
+        let size = applet.suggested_size(false).0;
+        let (major, minor) = applet.suggested_padding(false);
+        let padding = if applet.is_horizontal() {
+            [minor, major]
+        } else {
+            [major, minor]
+        };
+        let face = widget::container(widget::icon(icon).size(size)).padding(padding);
+        let area = widget::mouse_area(face)
+            .interaction(cosmic::iced::mouse::Interaction::Pointer)
+            .on_release(Message::Applications)
+            .on_right_release(Message::Launcher)
+            .on_middle_release(Message::Launcher);
         let tooltip = applet.applet_tooltip(
             area,
-            "Click for Applications • Right-click for Launcher",
+            "Click for Applications • Right or middle-click for Launcher",
             false,
             Message::Surface,
             self.core.main_window_id(),
@@ -96,7 +138,11 @@ fn clicks_trigger_exactly_one_action() {
         &mut renderer,
     );
     let mut actions = Vec::new();
-    for button in [mouse::Button::Left, mouse::Button::Right] {
+    for button in [
+        mouse::Button::Right,
+        mouse::Button::Left,
+        mouse::Button::Middle,
+    ] {
         let events = [
             Event::Mouse(mouse::Event::ButtonPressed(button)),
             Event::Mouse(mouse::Event::ButtonReleased(button)),
@@ -111,7 +157,10 @@ fn clicks_trigger_exactly_one_action() {
     }
     actions.retain(|message| !matches!(message, Message::Surface(_)));
     assert!(
-        matches!(&actions[..], [Message::Applications, Message::Launcher]),
+        matches!(
+            &actions[..],
+            [Message::Launcher, Message::Applications, Message::Launcher]
+        ),
         "{actions:?}"
     );
 }

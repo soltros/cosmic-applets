@@ -35,6 +35,22 @@ install -m 644 data/ai-webview.js "$data_home/cosmic-applets/ai-webview.js"
 
 write_desktop() {
   local name="$1" title="$2" icon="$3" id="$4"
+  local kind="$name" app paths candidate root
+  if [[ "$name" == tools ]]; then
+    kind="${6# }"
+    kind="${kind%% *}"
+  fi
+  while read -r app paths; do
+    [[ "$app" == "$kind" ]] || continue
+    for candidate in $paths; do
+      for root in "$data_home/icons" "$HOME/.icons" /usr/local/share/icons /usr/share/icons; do
+        if [[ -f "$root/Papirus/32x32/$candidate.svg" ]]; then
+          icon="$root/Papirus/32x32/$candidate.svg"
+          break 3
+        fi
+      done
+    done
+  done < data/papirus.txt
   cat > "$app_dir/$id.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -55,9 +71,9 @@ write_desktop caffeine "Caffeine" display-brightness-symbolic io.github.soltros.
 write_desktop chatgpt "ChatGPT" user-available-symbolic io.github.soltros.CosmicChatGPT
 write_desktop gemini "Gemini" user-available-symbolic io.github.soltros.CosmicGemini
 write_desktop drawer "Applet Drawer" view-grid-symbolic io.github.soltros.CosmicAppletDrawer
-write_desktop launch-hub "Launch Hub" view-app-grid-symbolic io.github.soltros.CosmicLaunchHub X-HostWaylandDisplay=true
+write_desktop launch-hub "Launch Hub" applications-other io.github.soltros.CosmicLaunchHub X-HostWaylandDisplay=true
 
-write_desktop smart-tray "Smart Tray" pan-up-symbolic io.github.soltros.CosmicSmartTray X-OverflowMinSize=1
+write_desktop smart-tray "Smart Tray" mail-inbox-symbolic io.github.soltros.CosmicSmartTray X-OverflowMinSize=1
 
 tool() {
   local kind="$1" title="$2" icon="$3" id="$4"
