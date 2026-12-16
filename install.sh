@@ -13,21 +13,21 @@ if ! command -v pacman >/dev/null; then
   exit 1
 fi
 
-if ! command -v cargo >/dev/null || ! command -v gjs >/dev/null || ! pkg-config --exists wayland-client xkbcommon webkitgtk-6.0 2>/dev/null; then
+if ! command -v python3 >/dev/null || ! command -v cargo >/dev/null || ! command -v gjs >/dev/null || ! pkg-config --exists wayland-client xkbcommon webkitgtk-6.0 2>/dev/null; then
   echo "Installing Rust and COSMIC build dependencies with pacman..."
-  sudo pacman -S --needed --noconfirm base-devel rust cargo pkgconf wayland libxkbcommon \
+  sudo pacman -S --needed --noconfirm base-devel python rust cargo pkgconf wayland libxkbcommon \
     libinput libxkbcommon-x11 fontconfig freetype2 mesa libglvnd systemd webkitgtk-6.0 gjs
 fi
 
 echo "Building COSMIC applets (first build can take several minutes)..."
-cargo build --release --bins
+cargo build --workspace --release --bins --locked
 
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 bin_dir="$HOME/.local/bin"
 app_dir="$data_home/applications"
 install -d "$bin_dir" "$app_dir"
 
-for name in tailscale caffeine chatgpt gemini drawer launch-hub; do
+for name in tailscale caffeine chatgpt gemini drawer launch-hub smart-tray tools; do
   install -m 755 "target/release/cosmic-applet-$name" "$bin_dir/cosmic-applet-$name"
 done
 install -d "$data_home/cosmic-applets"
@@ -40,7 +40,7 @@ write_desktop() {
 Type=Application
 Name=$title
 Comment=$title COSMIC panel applet
-Exec=$bin_dir/cosmic-applet-$name
+Exec="$bin_dir/cosmic-applet-$name"${6:-}
 Icon=$icon
 Terminal=false
 NoDisplay=true
@@ -56,6 +56,23 @@ write_desktop chatgpt "ChatGPT" user-available-symbolic io.github.soltros.Cosmic
 write_desktop gemini "Gemini" user-available-symbolic io.github.soltros.CosmicGemini
 write_desktop drawer "Applet Drawer" view-grid-symbolic io.github.soltros.CosmicAppletDrawer
 write_desktop launch-hub "Launch Hub" view-app-grid-symbolic io.github.soltros.CosmicLaunchHub X-HostWaylandDisplay=true
+
+write_desktop smart-tray "Smart Tray" pan-up-symbolic io.github.soltros.CosmicSmartTray X-OverflowMinSize=1
+
+tool() {
+  local kind="$1" title="$2" icon="$3" id="$4"
+  write_desktop tools "$title" "$icon" "io.github.soltros.Cosmic$id" X-HostWaylandDisplay=true " $kind \"$title\" $icon"
+}
+tool quick "Quick Settings" preferences-system-symbolic QuickSettings
+tool places Places folder-symbolic Places
+tool windows "Window Switcher" view-list-symbolic WindowSwitcher
+tool clipboard "Clipboard Manager" edit-paste-symbolic Clipboard
+tool updates "Arch Updates" software-update-available-symbolic ArchUpdates
+tool monitor "System Monitor" utilities-system-monitor-symbolic Monitor
+tool mixer "Audio Mixer" audio-volume-high-symbolic Mixer
+tool commands "Quick Commands" utilities-terminal-symbolic Commands
+tool devices "Device Center" drive-removable-media-symbolic Devices
+tool profiles "Workspace Profiles" view-grid-symbolic Profiles
 
 gjs_bin="$(command -v gjs)"
 write_web_desktop() {

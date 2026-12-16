@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+tokio = { version = "1", features = ["rt"] }
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git", features = ["applet", "applet-token", "multi-window", "tokio", "wayland", "winit"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
@@ -32,3 +33,11 @@ path = "src/bin/drawer.rs"
 [[bin]]
 name = "cosmic-applet-launch-hub"
 path = "src/bin/launch_hub.rs"
+
+[workspace]
+members = ["smart-tray"]
+resolver = "3"
+
+[[bin]]
+name = "cosmic-applet-tools"
+path = "src/bin/tools/main.rs"
