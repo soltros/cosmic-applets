@@ -49,7 +49,58 @@ fn fetch(tool: &str, args: Vec<String>) -> ResultRows {
     }
     serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
 }
+#[derive(Default)]
+struct Meter {
+    previous: Option<(u64, u64)>,
+    cpu: Option<u64>,
+    memory: Option<u64>,
+}
+impl Meter {
+    fn sample(&mut self, stat: &str, mem: &str) {
+        let ticks: Vec<u64> = stat
+            .lines()
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .skip(1)
+            .take(8)
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        if ticks.len() >= 5 {
+            let total = ticks.iter().sum::<u64>();
+            let idle = ticks[3] + ticks[4];
+            self.cpu = self
+                .previous
+                .replace((total, idle))
+                .and_then(|(last, free)| {
+                    let elapsed = total.checked_sub(last)?;
+                    (elapsed > 0)
+                        .then(|| 100 * elapsed.saturating_sub(idle.saturating_sub(free)) / elapsed)
+                });
+        }
+        let value = |key: &str| {
+            mem.lines().find_map(|l| {
+                l.strip_prefix(key)?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+        };
+        self.memory = value("MemTotal:")
+            .filter(|t| *t > 0)
+            .zip(value("MemAvailable:"))
+            .map(|(total, available)| 100 * total.saturating_sub(available) / total);
+    }
+    fn refresh(&mut self) {
+        self.sample(
+            &std::fs::read_to_string("/proc/stat").unwrap_or_default(),
+            &std::fs::read_to_string("/proc/meminfo").unwrap_or_default(),
+        );
+    }
+}
 struct Tool {
+    meter: Meter,
     core: Core,
     popup: Option<window::Id>,
     kind: String,
@@ -63,6 +114,7 @@ struct Tool {
 }
 #[derive(Clone, Debug)]
 enum Msg {
+    Tick,
     Toggle,
     Close(window::Id),
     Query(String),
@@ -108,6 +160,7 @@ impl cosmic::Application for Tool {
         (
             Self {
                 core,
+                meter: Meter::default(),
                 kind,
                 title,
                 icon,
@@ -125,6 +178,18 @@ impl cosmic::Application for Tool {
         Some(Msg::Close(id))
     }
     fn view(&self) -> Element<'_, Msg> {
+        if self.kind == "monitor"
+            && let Some(cpu) = self.meter.cpu
+        {
+            let a = &self.core.applet;
+            let label = match self.meter.memory {
+                Some(ram) if a.is_horizontal() => format!("CPU {cpu}%  RAM {ram}%"),
+                _ => format!("{cpu}%"),
+            };
+            return a
+                .autosize_window(a.text_button(text(label), Msg::Toggle))
+                .into();
+        }
         self.core
             .applet
             .icon_button(&self.icon)
@@ -180,14 +245,20 @@ impl cosmic::Application for Tool {
         self.core.applet.popup_container(body).into()
     }
     fn subscription(&self) -> cosmic::iced::Subscription<Msg> {
-        if self.popup.is_some() && self.kind == "monitor" {
-            cosmic::iced::time::every(std::time::Duration::from_secs(3)).map(|_| Msg::Run(vec![]))
+        if self.kind == "monitor" {
+            cosmic::iced::time::every(std::time::Duration::from_secs(3)).map(|_| Msg::Tick)
         } else {
             cosmic::iced::Subscription::none()
         }
     }
     fn update(&mut self, m: Msg) -> Task<Msg> {
         match m {
+            Msg::Tick => {
+                self.meter.refresh();
+                if self.popup.is_some() && !self.busy {
+                    return self.run(vec![]);
+                }
+            }
             Msg::Toggle => {
                 if let Some(id) = self.popup.take() {
                     self.clear();
@@ -239,4 +310,20 @@ fn main() -> cosmic::iced::Result {
         args.next().expect("title"),
         args.next().expect("icon"),
     ))
+}
+
+#[test]
+fn meter_uses_cpu_deltas_and_available_memory() {
+    let mut meter = Meter::default();
+    meter.sample("cpu 20 0 0 80 0", "");
+    assert_eq!(meter.cpu, None);
+    meter.sample(
+        "cpu 50 0 0 140 10",
+        "MemTotal: 1000 kB\nMemAvailable: 400 kB",
+    );
+    assert_eq!(meter.cpu, Some(30));
+    assert_eq!(meter.memory, Some(60));
+    meter.sample("cpu 50 0 0 140 10", "MemTotal: 0 kB");
+    assert_eq!(meter.cpu, None);
+    assert_eq!(meter.memory, None);
 }

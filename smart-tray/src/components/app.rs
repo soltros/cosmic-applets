@@ -39,6 +39,12 @@ pub enum Msg {
     WheelScrolled(ScrollDelta),
     ToggleOverflow,
     Configure,
+    Drag(String),
+    DropBefore(String),
+    SetPlace(Mode),
+    CancelDrag,
+    Applets,
+    ToggleApplet(soltros_cosmic_applets::DrawerApplet),
     Cycle(String),
     Earlier(String),
     Token(TokenUpdate),
@@ -48,6 +54,8 @@ pub enum Msg {
 pub(crate) struct App {
     prefs: Preferences,
     configuring: bool,
+    dragging: Option<String>,
+    applets: Option<Vec<soltros_cosmic_applets::DrawerApplet>>,
     error: Option<String>,
     core: app::Core,
     connection: Option<zbus::Connection>,
@@ -127,10 +135,51 @@ impl App {
         use cosmic::widget::{self, button, text};
         let mut body = widget::column([]).spacing(10).padding(14).width(340);
         let ids = self.ordered();
-        if self.configuring {
+        if let Some(items) = &self.applets {
+            body = body
+                .push(button::text("‹ Back to tray").on_press(Msg::Applets))
+                .push(text::heading("Panel and dock applets"));
+            if let Some(err) = &self.error {
+                body = body.push(text(err.as_str()));
+            }
+            for item in items
+                .iter()
+                .filter(|i| i.id != "io.github.soltros.CosmicSmartTray")
+            {
+                body = body.push(
+                    widget::row([])
+                        .spacing(6)
+                        .push(
+                            container(text(format!(
+                                "{} · {} · {}",
+                                item.name, item.profile, item.area
+                            )))
+                            .width(Length::Fill),
+                        )
+                        .push(
+                            button::standard(if item.visible { "Hide" } else { "Restore" })
+                                .on_press(Msg::ToggleApplet(item.clone())),
+                        ),
+                );
+            }
+        } else if self.configuring {
             body = body
                 .push(text::heading("Tray visibility"))
-                .push(text("Click a mode to change it. ↑ moves an icon earlier."));
+                .push(text(
+                    "Drag a name onto another to insert before it, or onto a mode below.",
+                ))
+                .push(
+                    widget::row(
+                        [Mode::Panel, Mode::Drawer, Mode::Auto, Mode::Disabled]
+                            .into_iter()
+                            .map(|mode| {
+                                mouse_area(container(text(mode.label())).padding(5))
+                                    .on_release(Msg::SetPlace(mode))
+                                    .into()
+                            }),
+                    )
+                    .spacing(5),
+                );
             for id in ids {
                 let m = &self.menus[&id];
                 let key = &m.item.key;
@@ -138,7 +187,19 @@ impl App {
                     widget::row([])
                         .spacing(5)
                         .push(button::text("↑").on_press(Msg::Earlier(key.clone())))
-                        .push(container(text(key.clone())).width(Length::Fill))
+                        .push(
+                            mouse_area(
+                                container(text(if self.dragging.as_ref() == Some(key) {
+                                    format!("→ {key}")
+                                } else {
+                                    format!("⠿ {key}")
+                                }))
+                                .padding(5)
+                                .width(Length::Fill),
+                            )
+                            .on_press(Msg::Drag(key.clone()))
+                            .on_release(Msg::DropBefore(key.clone())),
+                        )
                         .push(
                             button::standard(self.prefs.mode(key).label())
                                 .on_press(Msg::Cycle(key.clone())),
@@ -169,7 +230,12 @@ impl App {
                     m.item.title.clone()
                 }));
             }
-            body = body.push(button::standard("Configure tray").on_press(Msg::Configure));
+            body = body.push(
+                widget::row([])
+                    .spacing(6)
+                    .push(button::standard("Configure tray").on_press(Msg::Configure))
+                    .push(button::standard("Applets").on_press(Msg::Applets)),
+            );
         }
         self.core
             .applet
@@ -183,8 +249,8 @@ struct Preferences {
     modes: BTreeMap<String, Mode>,
     order: Vec<String>,
 }
-#[derive(Default, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
-enum Mode {
+#[derive(Default, Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) enum Mode {
     #[default]
     Auto,
     Panel,
@@ -218,6 +284,16 @@ impl Mode {
     }
 }
 impl Preferences {
+    fn move_before(&mut self, key: String, target: &str) {
+        if key == target || !self.order.iter().any(|s| s == target) {
+            return;
+        }
+        self.order.retain(|s| s != &key);
+        if let Some(i) = self.order.iter().position(|s| s == target) {
+            self.order.insert(i, key);
+        }
+    }
+
     fn mode(&self, key: &str) -> Mode {
         self.modes.get(key).copied().unwrap_or_default()
     }
@@ -276,7 +352,71 @@ impl cosmic::Application for App {
     fn update(&mut self, message: Msg) -> app::Task<Msg> {
         match message {
             Msg::None => Task::none(),
+            Msg::Applets => {
+                self.error = None;
+                self.applets = if self.applets.is_some() {
+                    None
+                } else {
+                    Some(soltros_cosmic_applets::drawer_applets())
+                };
+                Task::none()
+            }
+            Msg::ToggleApplet(item) => {
+                self.error = soltros_cosmic_applets::set_drawer_applet(
+                    &item.profile,
+                    &item.area,
+                    &item.id,
+                    !item.visible,
+                )
+                .err();
+                self.applets = Some(soltros_cosmic_applets::drawer_applets());
+                Task::none()
+            }
+            Msg::Drag(key) => {
+                self.dragging = Some(key);
+                Task::none()
+            }
+            Msg::CancelDrag => {
+                self.dragging = None;
+                Task::none()
+            }
+            Msg::SetPlace(mode) => {
+                if let Some(key) = self.dragging.take() {
+                    self.prefs.modes.insert(key, mode);
+                    self.error = self.prefs.save().err().map(|e| e.to_string());
+                    return self.resize_window();
+                }
+                Task::none()
+            }
+            Msg::DropBefore(target) => {
+                if let Some(key) = self.dragging.take().filter(|k| k != &target) {
+                    for id in self.ordered() {
+                        let k = &self.menus[&id].item.key;
+                        if !self.prefs.order.contains(k) {
+                            self.prefs.order.push(k.clone());
+                        }
+                    }
+                    let place = |k: &str| {
+                        self.prefs
+                            .mode(k)
+                            .place(self.menus.values().any(|m| m.item.key == k && m.attention))
+                    };
+                    if place(&key) != place(&target) {
+                        let mode = match place(&target) {
+                            0 => Mode::Panel,
+                            1 => Mode::Drawer,
+                            _ => Mode::Disabled,
+                        };
+                        self.prefs.modes.insert(key.clone(), mode);
+                    }
+                    self.prefs.move_before(key, &target);
+                    self.error = self.prefs.save().err().map(|e| e.to_string());
+                    return self.resize_window();
+                }
+                Task::none()
+            }
             Msg::Configure => {
+                self.dragging = None;
                 self.configuring = !self.configuring;
                 Task::none()
             }
@@ -325,6 +465,8 @@ impl cosmic::Application for App {
                 if self.overflow_popup == Some(surface) {
                     self.overflow_popup = None;
                     self.configuring = false;
+                    self.dragging = None;
+                    self.applets = None;
                 }
                 if self.popup == Some(surface) {
                     self.popup = None;
@@ -508,6 +650,8 @@ impl cosmic::Application for App {
                 } else {
                     let overflow_index = self.limit();
                     self.configuring = false;
+                    self.dragging = None;
+                    self.applets = None;
                     // If we don't have an overflow, create it
                     cosmic::surface::surface_task(cosmic::surface::action::app_popup(
                         |_| Default::default(),
@@ -562,6 +706,9 @@ impl cosmic::Application for App {
         }
         subscriptions.push(activation_token_subscription(0).map(Msg::Token));
         subscriptions.push(event::listen_with(|e, status, _| match (e, status) {
+            (Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)), event::Status::Ignored) => {
+                Some(Msg::CancelDrag)
+            }
             (Mouse(mouse::Event::WheelScrolled { delta }), event::Status::Ignored) => {
                 Some(Msg::WheelScrolled(delta))
             }
@@ -778,4 +925,60 @@ fn visibility_and_order_survive_restart() {
     assert_eq!(loaded.mode("chat").place(true), 1);
     assert_eq!(loaded.mode("sync").place(false), 0);
     assert_eq!(Mode::Disabled.place(true), 2);
+}
+
+#[test]
+fn moving_before_preserves_other_items() {
+    let mut p = Preferences {
+        order: vec!["a".into(), "b".into(), "c".into()],
+        ..Default::default()
+    };
+    p.move_before("c".into(), "a");
+    assert_eq!(p.order, ["c", "a", "b"]);
+    p.move_before("c".into(), "b");
+    p.move_before("a".into(), "missing");
+    p.move_before("b".into(), "b");
+    assert_eq!(p.order, ["a", "c", "b"]);
+}
+
+#[test]
+fn pointer_release_reaches_destination() {
+    use cosmic::{
+        Renderer,
+        iced::{
+            core::{Event, Font, Point, Size, clipboard},
+            runtime::UserInterface,
+        },
+    };
+    let rows: Element<'_, Msg> = iced::widget::column(["first", "second"].into_iter().map(|key| {
+        mouse_area(container(cosmic::widget::text(key)).width(150).height(40))
+            .on_press(Msg::Drag(key.into()))
+            .on_release(Msg::DropBefore(key.into()))
+            .into()
+    }))
+    .into();
+    let mut renderer = Renderer::new(Font::DEFAULT, 14.0.into());
+    let mut ui = UserInterface::build(
+        rows,
+        Size::new(150., 80.),
+        Default::default(),
+        &mut renderer,
+    );
+    let mut actions = vec![];
+    for (y, event) in [
+        (12., mouse::Event::ButtonPressed(mouse::Button::Left)),
+        (52., mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ] {
+        let _ = ui.update(
+            &[Event::Mouse(event)],
+            mouse::Cursor::Available(Point::new(15., y)),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+    }
+    assert!(
+        matches!(&actions[..],[Msg::Drag(a),Msg::DropBefore(b)] if a=="first" && b=="second"),
+        "{actions:?}"
+    );
 }

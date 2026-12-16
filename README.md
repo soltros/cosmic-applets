@@ -22,7 +22,16 @@ click a running application's mode to cycle through the following choices.
 | Drawer | Drawer | Drawer |
 | Disabled | Hidden | Hidden |
 
-The ↑ button moves an item earlier within its group. Icons spill into the
+In **Configure tray**, drag a name onto another name to insert it before
+that item. Dragging between groups adopts the destination’s current placement.
+Drop onto **Panel**, **Drawer**, **Auto** or **Disabled** to set a rule directly.
+The ↑ button moves an item earlier within its group.
+
+Choose **Applets** from the tray to hide and restore panel or dock widgets.
+This shares saved positions with the standalone Applet Drawer. Smart Tray
+excludes itself from this list so you can always reach the controls.
+
+Icons spill into the
 drawer when panel space is limited. Rules and order are stored in
 `$XDG_CONFIG_HOME/cosmic-applets/tray.json` (normally under `~/.config`).
 Rules use the application's StatusNotifierItem ID, falling back to its title
@@ -46,7 +55,7 @@ directly. Install optional utilities for the tools you use.
 | Window Switcher | Search window titles and applications by workspace and focus a result | COSMIC compositor |
 | Clipboard Manager | Search history, copy text or images and pin text | cliphist, wl-clipboard |
 | Arch Updates | Check repository and AUR updates and open an interactive upgrade in a terminal | pacman-contrib, yay or paru, cosmic-term |
-| System Monitor | Sample CPU, memory, network and supported GPU usage every three seconds while open | Linux procfs, optional nvidia-smi and cosmic-monitor |
+| System Monitor | Show live CPU and RAM every three seconds on horizontal panels, CPU on vertical panels. Click for network and supported GPU readings | Linux procfs, optional nvidia-smi and cosmic-monitor |
 | Audio Mixer | Set per-stream volume, mute and select default inputs and outputs | pactl and PulseAudio or PipeWire Pulse |
 | Quick Commands | Run named programs, scripts and terminal commands | cosmic-edit for editing |
 | Device Center | Browse GIO mounts and network shares, unmount volumes and mount removable disks | gio, GVfs, lsblk, udisksctl |
