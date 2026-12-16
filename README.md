@@ -94,7 +94,11 @@ wl-paste --type image --watch cliphist store
 
 ## Other applets
 
-- **Launch Hub** opens Applications on left-click and Launcher on right-click or middle-click.
+- **Launch Hub** combines an Applications icon and search bar in one panel applet.
+  Click the icon to browse apps. Type in the panel to send your query to COSMIC Launcher
+  after a short pause or press Enter to send it immediately. Continue typing in Launcher.
+  Click the magnifying glass to open Launcher directly.
+  On vertical panels the search bar becomes a magnifying glass.
   Add it to the panel, then remove the separate App Library and Launcher buttons.
 - **Tailscale** reads `tailscale status --json`, displays this device and peers,
   toggles the connection, selects an exit node, and sends files with
