@@ -1,10 +1,87 @@
 # COSMIC applets
 
-Six native COSMIC panel applets built with libcosmic: Tailscale, Caffeine,
-ChatGPT, Gemini, Applet Drawer, and Launch Hub. The project follows the official
+Seventeen COSMIC panel applets built with libcosmic. The project follows the official
 [COSMIC applet template](https://github.com/pop-os/cosmic-applet-template).
 
-## Applets
+## Smart Tray
+
+Run `./install.sh` on Arch and open **COSMIC Settings → Desktop → Panel → Applets**.
+Add **Smart Tray**, then remove the stock **Notifications Tray** (Status Area)
+from the panel to avoid duplicate icons. Keep the system package installed
+because it provides COSMIC’s StatusNotifierWatcher service. To switch back,
+restore the stock applet and remove Smart Tray.
+
+Click the arrow to see hidden icons. Left-click activates an application or
+opens its menu. Right-click opens its exported menu. Under **Configure tray**,
+click a running application's mode to cycle through the following choices.
+
+| Mode | Normal | Requests attention |
+| --- | --- | --- |
+| Auto (default) | Drawer | Panel |
+| Panel | Panel | Panel |
+| Drawer | Drawer | Drawer |
+| Disabled | Hidden | Hidden |
+
+The ↑ button moves an item earlier within its group. Icons spill into the
+drawer when panel space is limited. Rules and order are stored in
+`$XDG_CONFIG_HOME/cosmic-applets/tray.json` (normally under `~/.config`).
+Rules use the application's StatusNotifierItem ID, falling back to its title
+or registration name. Apps without stable identifiers may lose their rules.
+Smart Tray handles application indicators. Applet Drawer manages panel widgets.
+
+Smart Tray adapts [System76’s Status Area](https://github.com/pop-os/cosmic-applets/tree/c5c3a7ed2cec86305a22fae02832de4b9994ae3d/cosmic-applet-status-area)
+with a persistent drawer, visibility rules, ordering and attention handling.
+Its source is distributed under [GPL-3.0-only](smart-tray/LICENSE).
+
+## Desktop tools
+
+Add each tool independently. The shared Rust popup runs an embedded Python 3
+helper for desktop commands. Window Switcher uses COSMIC’s Wayland protocols
+directly. Install optional utilities for the tools you use.
+
+| Applet | What it does | Tools |
+| --- | --- | --- |
+| Quick Settings | Adjust sound and laptop brightness, switch Wi-Fi and Bluetooth, open power and other settings | wpctl, brightnessctl, nmcli, bluetoothctl, cosmic-settings |
+| Places | Open home folders, GTK bookmarks and recent files | gio, a compatible file manager |
+| Window Switcher | Search window titles and applications by workspace and focus a result | COSMIC compositor |
+| Clipboard Manager | Search history, copy text or images and pin text | cliphist, wl-clipboard |
+| Arch Updates | Check repository and AUR updates and open an interactive upgrade in a terminal | pacman-contrib, yay or paru, cosmic-term |
+| System Monitor | Sample CPU, memory, network and supported GPU usage every three seconds while open | Linux procfs, optional nvidia-smi and cosmic-monitor |
+| Audio Mixer | Set per-stream volume, mute and select default inputs and outputs | pactl and PulseAudio or PipeWire Pulse |
+| Quick Commands | Run named programs, scripts and terminal commands | cosmic-edit for editing |
+| Device Center | Browse GIO mounts and network shares, unmount volumes and mount removable disks | gio, GVfs, lsblk, udisksctl |
+| Workspace Profiles | Start a group of applications together on the current workspace | cosmic-edit for editing |
+
+### Commands and profiles
+
+Open each applet once to create `commands.json` or `profiles.json` in
+`~/.config/cosmic-applets` or the equivalent XDG configuration directory.
+Click **Edit**, save the file, then click **Refresh**. Commands are argument
+arrays, with no shell expansion. A profile is a list of those arrays.
+Profiles launch applications without rearranging existing windows.
+
+```json
+{"SSH to lab": ["cosmic-term", "-e", "ssh", "lab"]}
+```
+
+```json
+{"Writing": [["cosmic-edit"], ["cosmic-files"]]}
+```
+
+### Clipboard privacy
+
+The installer does not start a clipboard recorder. If you already use cliphist,
+the applet reads its database when opened. To opt in, run these as separate
+session startup commands. They save clipboard contents to disk, which may
+include secrets. Pinned text stays under `cosmic-applets/pins` in your config
+directory until unpinned, even if you clear cliphist.
+
+```sh
+wl-paste --type text --watch cliphist store
+wl-paste --type image --watch cliphist store
+```
+
+## Other applets
 
 - **Launch Hub** opens Applications on left-click and Launcher on right-click.
   Add it to the panel, then remove the separate App Library and Launcher buttons.
@@ -25,10 +102,14 @@ not request API keys. Sign in from each app's window on first use.
 ## Build
 
 Requires the Rust toolchain and COSMIC/libcosmic build dependencies. Run
-`cargo build --release --bins`. Each binary is a separate panel applet. Install
+`cargo build --workspace --release --bins --locked`. Ten tools share one binary and have individual desktop entries. Install
 the binaries and corresponding desktop files with `./install.sh`, then add the
 applets from COSMIC Settings → Desktop → Panel → Applets.
 
 The libcosmic dependency tracks upstream because COSMIC's applet API is coupled
 to the compositor release. Build against the same COSMIC generation as the
 desktop where the applets will run.
+
+## Tests
+
+Run `cargo test --workspace --locked` and `python3 -B -m unittest discover tests`.
