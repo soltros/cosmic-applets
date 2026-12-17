@@ -116,6 +116,7 @@ struct Tool {
     pinned: Vec<String>,
     applications: Vec<cosmic::desktop::DesktopEntryData>,
     view_mode: String,
+    group_windows: bool,
 }
 #[derive(Clone, Debug)]
 enum Msg {
@@ -130,6 +131,7 @@ enum Msg {
     ActivateApp(String),
     LaunchApp(String),
     SetView(String),
+    ToggleGrouping,
 }
 impl Tool {
     fn pin_path() -> PathBuf {
@@ -154,15 +156,24 @@ impl Tool {
         let mut ids = self.pinned.clone();
         for row in &self.rows {
             if let Some(id) = row.label.split_once("  ").and_then(|(meta, _)| meta.rsplit_once(" · ").map(|(_, id)| id.to_owned())) {
-                if !ids.contains(&id) { ids.push(id); }
+                if self.group_windows && !ids.contains(&id) { ids.push(id); }
+                else if !self.group_windows { ids.push(format!("{id}\n{}", row.label)); }
             }
         }
         let mut tray = widget::row([]).spacing(4).align_y(cosmic::iced::Alignment::Center);
-        for id in ids.iter().take(16) {
-            let running = self.rows.iter().any(|r| r.label.split_once("  ").and_then(|(m, _)| m.rsplit_once(" · ").map(|(_, a)| a)) == Some(id.as_str()));
+        for key in ids.iter().take(16) {
+            let (id, title) = key.split_once('\n').map_or((key.as_str(), None), |(id, rest)| (id, Some(rest)));
             let icon = self.icon_for(id, 24);
-            tray = tray.push(button::custom(icon).padding(5).on_press(Msg::ActivateApp(id.clone())));
-            let _ = running;
+            let content: Element<'_, Msg> = match (self.view_mode.as_str(), title) {
+                ("titles", Some(t)) => text(t.split_once("  ").map_or(t, |(_, title)| title).to_owned()).into(),
+                ("titles", None) => text(self.applications.iter().find(|a| a.id == id).map_or(id, |a| a.name.as_str()).to_owned()).into(),
+                ("icons", _) => icon,
+                (_, Some(t)) => widget::row([]).spacing(6).align_y(cosmic::iced::Alignment::Center).push(icon).push(text(t.split_once("  ").map_or(t, |(_, title)| title).to_owned())).into(),
+                (_, None) => widget::row([]).spacing(6).align_y(cosmic::iced::Alignment::Center).push(icon).push(text(self.applications.iter().find(|a| a.id == id).map_or(id, |a| a.name.as_str()).to_owned())).into(),
+            };
+            let target = title.and_then(|t| t.split_once("  ").map(|(_, _)| t));
+            let action = target.and_then(|t| self.rows.iter().find(|r| r.label == t).and_then(|r| r.actions.first().map(|(_, a)| a.clone())));
+            tray = tray.push(button::custom(content).padding(5).on_press(action.map_or_else(|| Msg::ActivateApp(id.into()), Msg::Run)));
         }
         tray = tray.push(button::text("+").on_press(Msg::Manage));
         self.core.applet.autosize_window(tray).into()
@@ -194,6 +205,11 @@ impl Tool {
         let query = self.query.to_lowercase();
         let mut body = widget::column([]).spacing(10).width(420).padding(16)
             .push(text::heading("Pinned applications"))
+            .push(widget::row([]).spacing(6)
+                .push(button::text("Icons").on_press(Msg::SetView("icons".into())))
+                .push(button::text("Titles").on_press(Msg::SetView("titles".into())))
+                .push(button::text("Both").on_press(Msg::SetView("icons-titles".into())))
+                .push(button::text(if self.group_windows { "Ungroup windows" } else { "Group by app" }).on_press(Msg::ToggleGrouping)))
             .push(widget::text_input("Search installed apps", &self.query).on_input(Msg::Query));
         let mut list = widget::column([]).spacing(4);
         for app in self.applications.iter().filter(|a| a.name.to_lowercase().contains(&query)).take(80) {
@@ -240,6 +256,7 @@ impl cosmic::Application for Tool {
                 pinned,
                 applications,
                 view_mode: "icons-titles".into(),
+                group_windows: true,
             },
             Task::none(),
         )
@@ -274,7 +291,7 @@ impl cosmic::Application for Tool {
             return self.pin_manager();
         }
         if self.kind == "windows" {
-            return self.window_tray();
+            return self.pin_manager();
         }
         let mut body = widget::column([]).spacing(10).width(390).padding(14);
         let mut header =
@@ -325,7 +342,7 @@ impl cosmic::Application for Tool {
     }
 
     fn subscription(&self) -> cosmic::iced::Subscription<Msg> {
-        if self.kind == "monitor" {
+        if matches!(self.kind.as_str(), "monitor" | "window-tray") {
             cosmic::iced::time::every(std::time::Duration::from_secs(3)).map(|_| Msg::Tick)
         } else {
             cosmic::iced::Subscription::none()
@@ -335,8 +352,18 @@ impl cosmic::Application for Tool {
         match m {
             Msg::Tick => {
                 self.meter.refresh();
-                if self.popup.is_some() && !self.busy {
+                if (self.popup.is_some() || self.kind == "window-tray") && !self.busy {
                     return self.run(vec![]);
+                }
+            }
+            Msg::Manage => {
+                if self.popup.is_none() {
+                    let id = window::Id::unique();
+                    self.popup = Some(id);
+                    return Task::batch([
+                        get_popup(self.core.applet.get_popup_settings(self.core.main_window_id().unwrap(), id, None, None, None)),
+                        self.run(vec![]),
+                    ]);
                 }
             }
             Msg::Toggle => {
@@ -362,6 +389,22 @@ impl cosmic::Application for Tool {
                 self.clear();
             }
             Msg::Run(args) if !self.busy => return self.run(args),
+            Msg::TogglePin(id) => {
+                if let Some(i) = self.pinned.iter().position(|p| p == &id) { self.pinned.remove(i); }
+                else { self.pinned.push(id); }
+                self.save_pins();
+            }
+            Msg::SetView(view) => self.view_mode = view,
+            Msg::ToggleGrouping => self.group_windows = !self.group_windows,
+            Msg::ActivateApp(id) => {
+                if let Some(row) = self.rows.iter().find(|r| r.label.split_once("  ").and_then(|(m, _)| m.rsplit_once(" · ").map(|(_, app)| app)) == Some(id.as_str())) {
+                    if let Some((_, args)) = row.actions.first() { return self.run(args.clone()); }
+                }
+                return Task::perform(async move {
+                    let _ = tokio::task::spawn_blocking(move || Command::new("gtk-launch").arg(id).status()).await;
+                }, |_| cosmic::action::app(Msg::Tick));
+            }
+            Msg::LaunchApp(id) => { let _ = Command::new("gtk-launch").arg(id).spawn(); }
             Msg::Query(q) => self.query = q,
             Msg::Loaded(n, result) if self.generation == n => {
                 self.busy = false;
