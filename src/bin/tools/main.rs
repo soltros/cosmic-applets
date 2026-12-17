@@ -10,7 +10,9 @@ use cosmic::{
     widget::{self, button, text},
 };
 use std::{
+    collections::HashSet,
     io::Write,
+    path::PathBuf,
     process::{Command, Stdio},
 };
 
@@ -111,6 +113,9 @@ struct Tool {
     busy: bool,
     error: Option<String>,
     generation: u64,
+    pinned: Vec<String>,
+    applications: Vec<cosmic::desktop::DesktopEntryData>,
+    view_mode: String,
 }
 #[derive(Clone, Debug)]
 enum Msg {
@@ -120,8 +125,48 @@ enum Msg {
     Query(String),
     Run(Vec<String>),
     Loaded(u64, ResultRows),
+    Manage,
+    TogglePin(String),
+    ActivateApp(String),
+    LaunchApp(String),
+    SetView(String),
 }
 impl Tool {
+    fn pin_path() -> PathBuf {
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("cosmic-applets/window-tray.json")
+    }
+    fn save_pins(&self) {
+        let path = Self::pin_path();
+        if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+        if let Ok(data) = serde_json::to_vec_pretty(&self.pinned) { let _ = std::fs::write(path, data); }
+    }
+    fn icon_for(&self, id: &str, size: u16) -> Element<'_, Msg> {
+        match self.applications.iter().find(|app| app.id == id).map(|app| &app.icon) {
+            Some(freedesktop_desktop_entry::IconSource::Path(path)) => widget::icon::icon(widget::icon::from_path(path.clone())).size(size).into(),
+            Some(freedesktop_desktop_entry::IconSource::Name(name)) => widget::icon::from_name(name.clone()).size(size).into(),
+            None => widget::icon::from_name(id.to_lowercase()).size(size).into(),
+        }
+    }
+    fn window_tray_panel(&self) -> Element<'_, Msg> {
+        let mut ids = self.pinned.clone();
+        for row in &self.rows {
+            if let Some(id) = row.label.split_once("  ").and_then(|(meta, _)| meta.rsplit_once(" · ").map(|(_, id)| id.to_owned())) {
+                if !ids.contains(&id) { ids.push(id); }
+            }
+        }
+        let mut tray = widget::row([]).spacing(4).align_y(cosmic::iced::Alignment::Center);
+        for id in ids.iter().take(16) {
+            let running = self.rows.iter().any(|r| r.label.split_once("  ").and_then(|(m, _)| m.rsplit_once(" · ").map(|(_, a)| a)) == Some(id.as_str()));
+            let icon = self.icon_for(id, 24);
+            tray = tray.push(button::custom(icon).padding(5).on_press(Msg::ActivateApp(id.clone())));
+            let _ = running;
+        }
+        tray = tray.push(button::text("+").on_press(Msg::Manage));
+        self.core.applet.autosize_window(tray).into()
+    }
     fn run(&mut self, args: Vec<String>) -> Task<Msg> {
         self.busy = true;
         self.error = None;
@@ -145,73 +190,21 @@ impl Tool {
         self.busy = false;
     }
 
-    fn window_tray(&self) -> Element<'_, Msg> {
+    fn pin_manager(&self) -> Element<'_, Msg> {
         let query = self.query.to_lowercase();
-        let matches: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|row| row.label.to_lowercase().contains(&query))
-            .take(60)
-            .collect();
-        let mut body = widget::column([]).spacing(12).width(620).padding(18);
-        let mut header = widget::row([])
-            .spacing(8)
-            .align_y(cosmic::iced::Alignment::Center)
-            .push(
-                widget::container(
-                    widget::column([])
-                        .spacing(2)
-                        .push(text::heading("Window Tray"))
-                        .push(text(format!("{} open windows", self.rows.len()))),
-                )
-                .width(Length::Fill),
-            );
-        if !self.busy {
-            header = header.push(button::text("Refresh").on_press(Msg::Run(vec![])));
+        let mut body = widget::column([]).spacing(10).width(420).padding(16)
+            .push(text::heading("Pinned applications"))
+            .push(widget::text_input("Search installed apps", &self.query).on_input(Msg::Query));
+        let mut list = widget::column([]).spacing(4);
+        for app in self.applications.iter().filter(|a| a.name.to_lowercase().contains(&query)).take(80) {
+            let pinned = self.pinned.contains(&app.id);
+            let item = widget::row([]).spacing(10).align_y(cosmic::iced::Alignment::Center)
+                .push(self.icon_for(&app.id, 24))
+                .push(widget::container(text(app.name.as_str())).width(Length::Fill))
+                .push(button::text(if pinned { "Unpin" } else { "Pin" }).on_press(Msg::TogglePin(app.id.clone())));
+            list = list.push(item);
         }
-        body = body
-            .push(header)
-            .push(widget::text_input("Search open windows", &self.query).on_input(Msg::Query));
-        if let Some(error) = &self.error {
-            body = body.push(text(error.as_str()));
-        }
-        let mut grid = widget::column([]).spacing(8);
-        for row in matches.chunks(3) {
-            let mut line = widget::row([]).spacing(8).width(Length::Fill);
-            for item in row {
-                let (meta, title) = item
-                    .label
-                    .split_once("  ")
-                    .unwrap_or(("Window", &item.label));
-                let app_id = meta.rsplit_once(" · ").map(|(_, id)| id).unwrap_or(meta);
-                let card = widget::column([])
-                    .spacing(8)
-                    .align_x(cosmic::iced::Alignment::Center)
-                    .push(widget::icon::from_name(app_id.to_lowercase()).size(30))
-                    .push(text(title.trim()).size(14))
-                    .push(text(meta.trim()).size(11));
-                let action = item
-                    .actions
-                    .first()
-                    .map(|(_, args)| args.clone())
-                    .unwrap_or_default();
-                line = line.push(
-                    button::custom(card)
-                        .padding(12)
-                        .width(Length::Fill)
-                        .on_press(Msg::Run(action)),
-                );
-            }
-            grid = grid.push(line);
-        }
-        if matches.is_empty() {
-            grid = grid.push(text(if self.rows.is_empty() {
-                "No open windows"
-            } else {
-                "No matching windows"
-            }));
-        }
-        body = body.push(widget::container(widget::scrollable(grid)).max_height(460));
+        body = body.push(widget::container(widget::scrollable(list)).max_height(420));
         self.core.applet.popup_container(body).into()
     }
 }
@@ -227,6 +220,10 @@ impl cosmic::Application for Tool {
         &mut self.core
     }
     fn init(core: Core, (kind, title, icon): Self::Flags) -> (Self, Task<Msg>) {
+        let config = Tool::pin_path();
+        let pinned = std::fs::read(config).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        let locales = vec!["en_US".to_owned()];
+        let applications = cosmic::desktop::load_applications(&locales, false, None).collect();
         (
             Self {
                 core,
@@ -240,6 +237,9 @@ impl cosmic::Application for Tool {
                 busy: false,
                 error: None,
                 generation: 0,
+                pinned,
+                applications,
+                view_mode: "icons-titles".into(),
             },
             Task::none(),
         )
@@ -248,6 +248,7 @@ impl cosmic::Application for Tool {
         Some(Msg::Close(id))
     }
     fn view(&self) -> Element<'_, Msg> {
+        if self.kind == "window-tray" { return self.window_tray_panel(); }
         if self.kind == "monitor"
             && let Some(cpu) = self.meter.cpu
         {
@@ -270,7 +271,7 @@ impl cosmic::Application for Tool {
     }
     fn view_window(&self, _: window::Id) -> Element<'_, Msg> {
         if self.kind == "window-tray" {
-            return self.window_tray();
+            return self.pin_manager();
         }
         if self.kind == "windows" {
             return self.window_tray();
