@@ -132,6 +132,8 @@ struct Tool {
     applications: Vec<cosmic::desktop::DesktopEntryData>,
     view_mode: String,
     groups: Groups,
+    context: Option<(String, Vec<windows::Window>)>,
+    pointer_x: i32,
     chooser: Option<String>,
     editing: Option<String>,
 }
@@ -146,6 +148,9 @@ enum Msg {
     Loaded(u64, ResultRows),
     Windows(Result<Vec<windows::Window>, String>),
     Focus(windows::Window),
+    PointerX(i32),
+    Context(String, Vec<windows::Window>),
+    WindowAction(windows::Window, windows::Action),
     Manage,
     TogglePin(String),
     ActivateApp(String),
@@ -270,6 +275,80 @@ impl Tool {
             .find(|a| a.id == id)
             .map_or(id, |a| a.name.as_str())
     }
+    fn window_menu(&self, app: &str, targets: &[windows::Window]) -> Element<'_, Msg> {
+        use cosmic::iced::core::text::{Ellipsize, EllipsizeHeightLimit};
+        let mut list = widget::column([]).spacing(6).width(Length::Fill);
+        let mut found = false;
+        for w in self
+            .windows
+            .iter()
+            .flatten()
+            .filter(|w| targets.iter().any(|target| w.same_window(target)))
+        {
+            found = true;
+            let title = if w.title.is_empty() {
+                self.app_name(&w.app)
+            } else {
+                &w.title
+            };
+            list = list.push(
+                widget::row([])
+                    .spacing(10)
+                    .padding(6)
+                    .align_y(cosmic::iced::Alignment::Center)
+                    .push(self.icon_for(&w.app, 22))
+                    .push(
+                        text(title.to_owned())
+                            .width(Length::Fill)
+                            .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
+                    ),
+            );
+            for &(label, action) in &w.actions {
+                list = list.push(
+                    button::text(label)
+                        .width(Length::Fill)
+                        .on_press(Msg::WindowAction(w.clone(), action)),
+                );
+            }
+            if w.actions.is_empty() {
+                list = list.push(text("Window controls unavailable"));
+            }
+        }
+        if !found && !targets.is_empty() {
+            list = list.push(text("Window closed"));
+        }
+        if self.pinned.iter().any(|id| id == app) || self.applications.iter().any(|a| a.id == app) {
+            let pinned = self.pinned.iter().any(|id| id == app);
+            if targets.is_empty() && pinned {
+                list = list.push(
+                    button::text(format!("Open {}", self.app_name(app)))
+                        .on_press(Msg::ActivateApp(app.to_owned())),
+                );
+            }
+            list = list.push(
+                button::text(if pinned {
+                    "Unpin from tray"
+                } else {
+                    "Pin to tray"
+                })
+                .width(Length::Fill)
+                .on_press(Msg::TogglePin(app.to_owned())),
+            );
+        }
+        if let Some(error) = &self.error {
+            list = list.push(text(error));
+        }
+        self.core
+            .applet
+            .popup_container(
+                widget::container(widget::scrollable(list))
+                    .width(360)
+                    .max_height(440)
+                    .padding(12),
+            )
+            .into()
+    }
+
     fn chooser_view(&self, id: &str) -> Element<'_, Msg> {
         use cosmic::iced::core::text::{Ellipsize, EllipsizeHeightLimit};
         let mut list = widget::column([]).spacing(4);
@@ -416,6 +495,10 @@ impl Tool {
                 _ => tile
                     .on_press_with_rectangle(move |_, bounds| Msg::Choose(id.to_owned(), bounds)),
             };
+            let tile = widget::mouse_area(tile).on_right_press(Msg::Context(
+                id.to_owned(),
+                group.into_iter().cloned().collect(),
+            ));
             tray = tray.push(
                 self.core
                     .applet
@@ -431,7 +514,28 @@ impl Tool {
         }
         tray = tray
             .push(button::text(if self.error.is_some() { "!" } else { "+" }).on_press(Msg::Manage));
+        // Anchor context menus without running iced's recursive visible_bounds operation.
+        let tray = widget::mouse_area(tray).on_move(|p| Msg::PointerX(p.x.round() as i32));
         self.core.applet.autosize_window(tray).into()
+    }
+    fn open_tray_popup(&mut self, x: i32, width: i32) -> Task<Msg> {
+        if let Some(id) = self.popup.take() {
+            self.clear();
+            return destroy_popup(id);
+        }
+        let id = window::Id::unique();
+        let mut settings = self.core.applet.get_popup_settings(
+            self.core.main_window_id().unwrap(),
+            id,
+            None,
+            None,
+            None,
+        );
+        let rect = &mut settings.positioner.anchor_rect;
+        rect.x = x;
+        rect.width = width;
+        self.popup = Some(id);
+        get_popup(settings)
     }
     fn run(&mut self, args: Vec<String>) -> Task<Msg> {
         self.busy = true;
@@ -450,6 +554,7 @@ impl Tool {
     }
     fn clear(&mut self) {
         self.generation += 1;
+        self.context = None;
         self.chooser = None;
         self.editing = None;
         self.rows.clear();
@@ -625,6 +730,8 @@ impl cosmic::Application for Tool {
             pinned,
             applications,
             view_mode: "icons".into(),
+            context: None,
+            pointer_x: 0,
             chooser: None,
             editing: None,
             groups: std::fs::read(Self::pin_path().with_file_name("window-groups.json"))
@@ -663,6 +770,9 @@ impl cosmic::Application for Tool {
     }
     fn view_window(&self, _: window::Id) -> Element<'_, Msg> {
         if self.kind == "window-tray" {
+            if let Some((app, targets)) = &self.context {
+                return self.window_menu(app, targets);
+            }
             if let Some(id) = &self.chooser {
                 return self.chooser_view(id);
             }
@@ -794,25 +904,22 @@ impl cosmic::Application for Tool {
                     return destroy_popup(id);
                 }
             }
-            Msg::Choose(app, bounds) => {
-                if let Some(id) = self.popup.take() {
+            Msg::WindowAction(w, action) => {
+                if let Err(e) = w.apply(action) {
+                    self.error = Some(e);
+                } else if let Some(id) = self.popup.take() {
                     self.clear();
                     return destroy_popup(id);
                 }
-                let id = window::Id::unique();
-                let mut settings = self.core.applet.get_popup_settings(
-                    self.core.main_window_id().unwrap(),
-                    id,
-                    None,
-                    None,
-                    None,
-                );
-                let rect = &mut settings.positioner.anchor_rect;
-                rect.x = bounds.x.round() as i32;
-                rect.width = bounds.width.round() as i32;
+            }
+            Msg::PointerX(x) => self.pointer_x = x,
+            Msg::Context(app, targets) => {
+                self.context = Some((app, targets));
+                return self.open_tray_popup(self.pointer_x, 1);
+            }
+            Msg::Choose(app, bounds) => {
                 self.chooser = Some(app);
-                self.popup = Some(id);
-                return get_popup(settings);
+                return self.open_tray_popup(bounds.x.round() as i32, bounds.width.round() as i32);
             }
             Msg::EditGroup(pin) => {
                 self.editing = pin;
@@ -868,6 +975,12 @@ impl cosmic::Application for Tool {
                     self.pinned.push(id);
                 }
                 self.save_pins();
+                if self.context.is_some()
+                    && let Some(id) = self.popup.take()
+                {
+                    self.clear();
+                    return destroy_popup(id);
+                }
             }
             Msg::SetView(view) => self.view_mode = view,
             Msg::ToggleGrouping => {

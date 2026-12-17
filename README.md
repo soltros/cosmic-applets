@@ -107,7 +107,10 @@ wl-paste --type image --watch cliphist store
 ## Other applets
 
 - **Launch Hub** combines an Applications icon and search bar in one panel applet.
-  Click the icon to browse apps. Type in the panel to send your query to COSMIC Launcher
+  Click the icon to browse an alphabetical grid. Scroll or use the page controls,
+  or select Places to browse folders. To toggle the grid from a keyboard shortcut,
+  bind `cosmic-applet-launch-hub --toggle-menu` while the applet is on the panel.
+  Type in the panel to send your query to COSMIC Launcher
   after a short pause or press Enter to send it immediately. Continue typing in Launcher.
   Click the magnifying glass to open Launcher directly.
   On vertical panels the search bar becomes a magnifying glass.

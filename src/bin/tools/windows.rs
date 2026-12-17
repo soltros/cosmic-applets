@@ -14,6 +14,7 @@ use cosmic::cctk::{
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 
 struct Desktop {
+    capabilities: Vec<WEnum<Capability>>,
     registry: RegistryState,
     info: ToplevelInfoState,
     manager: ToplevelManagerState,
@@ -35,7 +36,14 @@ impl ToplevelManagerHandler for Desktop {
     fn toplevel_manager_state(&mut self) -> &mut ToplevelManagerState {
         &mut self.manager
     }
-    fn capabilities(&mut self, _: &Connection, _: &QueueHandle<Self>, _: Vec<WEnum<Capability>>) {}
+    fn capabilities(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        caps: Vec<WEnum<Capability>>,
+    ) {
+        self.capabilities = caps;
+    }
 }
 impl ToplevelInfoHandler for Desktop {
     fn toplevel_info_state(&mut self) -> &mut ToplevelInfoState {
@@ -59,12 +67,21 @@ use cosmic::cctk::cosmic_protocols::{
 use cosmic::iced::futures::channel::mpsc;
 use std::os::{fd::FromRawFd, unix::net::UnixStream};
 
+#[derive(Clone, Copy, Debug)]
+pub enum Action {
+    Minimize(bool),
+    Maximize(bool),
+    Fullscreen(bool),
+    Close,
+}
+
 #[derive(Clone, Debug)]
 pub struct Window {
     pub app: String,
     pub title: String,
     pub workspace: String,
     pub active: bool,
+    pub actions: Vec<(&'static str, Action)>,
     handle: ZcosmicToplevelHandleV1,
     manager: ZcosmicToplevelManagerV1,
     seat: WlSeat,
@@ -72,6 +89,27 @@ pub struct Window {
 }
 
 impl Window {
+    pub fn same_window(&self, other: &Self) -> bool {
+        self.handle == other.handle
+    }
+
+    pub fn apply(&self, action: Action) -> Result<(), String> {
+        use wayland_client::Proxy;
+        if !self.handle.is_alive() {
+            return Err("Window closed".into());
+        }
+        match action {
+            Action::Minimize(true) => self.manager.set_minimized(&self.handle),
+            Action::Minimize(false) => self.manager.unset_minimized(&self.handle),
+            Action::Maximize(true) => self.manager.set_maximized(&self.handle),
+            Action::Maximize(false) => self.manager.unset_maximized(&self.handle),
+            Action::Fullscreen(true) => self.manager.set_fullscreen(&self.handle, None),
+            Action::Fullscreen(false) => self.manager.unset_fullscreen(&self.handle),
+            Action::Close => self.manager.close(&self.handle),
+        }
+        self.conn.flush().map_err(|e| e.to_string())
+    }
+
     pub fn focus(&self) -> Result<(), String> {
         use wayland_client::Proxy;
         if !self.handle.is_alive() {
@@ -119,6 +157,7 @@ fn watch(tx: &mpsc::UnboundedSender<super::Msg>) -> Result<(), Box<dyn std::erro
     let registry = RegistryState::new(&globals);
     let seat: WlSeat = globals.bind(&q, 1..=7, ())?;
     let mut state = Desktop {
+        capabilities: vec![],
         manager: ToplevelManagerState::try_new(&registry, &q)
             .ok_or("Window management unavailable")?,
         info: ToplevelInfoState::try_new(&registry, &q).ok_or("Window list unavailable")?,
@@ -144,7 +183,38 @@ fn watch(tx: &mpsc::UnboundedSender<super::Msg>) -> Result<(), Box<dyn std::erro
                 .map(|v| v.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
+            let can = |cap| state.capabilities.contains(&WEnum::Value(cap));
+            let mut actions = vec![];
+            if can(Capability::Minimize) {
+                let minimized = w.state.contains(&State::Minimized);
+                actions.push((
+                    if minimized { "Restore" } else { "Minimize" },
+                    Action::Minimize(!minimized),
+                ));
+            }
+            if can(Capability::Maximize) {
+                let maximized = w.state.contains(&State::Maximized);
+                actions.push((
+                    if maximized { "Unmaximize" } else { "Maximize" },
+                    Action::Maximize(!maximized),
+                ));
+            }
+            if can(Capability::Fullscreen) {
+                let fullscreen = w.state.contains(&State::Fullscreen);
+                actions.push((
+                    if fullscreen {
+                        "Exit Fullscreen"
+                    } else {
+                        "Fullscreen"
+                    },
+                    Action::Fullscreen(!fullscreen),
+                ));
+            }
+            if can(Capability::Close) {
+                actions.push(("Close Window", Action::Close));
+            }
             windows.push(Window {
+                actions,
                 app: w.app_id.clone(),
                 title: w.title.clone(),
                 workspace,

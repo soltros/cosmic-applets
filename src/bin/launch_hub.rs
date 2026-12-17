@@ -11,6 +11,8 @@ use std::{
 
 const MENU_WIDTH: f32 = 780.;
 const MENU_HEIGHT: f32 = 600.;
+const COLUMNS: usize = 6;
+const PAGE_SIZE: usize = COLUMNS * 4;
 
 // Both the Wayland positioner and libcosmic's autosizer default to 360 px.
 fn menu_limits() -> Limits {
@@ -21,7 +23,59 @@ fn menu_limits() -> Limits {
         .max_height(MENU_HEIGHT)
 }
 
+fn menu_socket() -> std::io::Result<std::path::PathBuf> {
+    dirs::runtime_dir()
+        .map(|dir| dir.join("soltros-launch-hub.sock"))
+        .ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR is unset"))
+}
+
+fn listen_for_shortcut() -> impl cosmic::iced::futures::Stream<Item = Message> {
+    use cosmic::iced::futures::SinkExt;
+    use tokio::net::UnixListener;
+
+    cosmic::iced::stream::channel(1, async |mut output| {
+        let result = menu_socket().and_then(|path| {
+            // A panel restart can leave the socket behind. Keep a live instance intact.
+            if path.exists()
+                && std::os::unix::net::UnixStream::connect(&path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                std::fs::remove_file(&path)?;
+            }
+            UnixListener::bind(path)
+        });
+        let listener = match result {
+            Ok(listener) => listener,
+            Err(err) => {
+                eprintln!("Launch Hub shortcut unavailable: {err}");
+                return;
+            }
+        };
+        while let Ok((mut stream, _)) = listener.accept().await {
+            use tokio::io::AsyncReadExt;
+            if matches!(
+                tokio::time::timeout(Duration::from_secs(1), stream.read_u8()).await,
+                Ok(Ok(1))
+            ) && output.send(Message::ToggleMenu).await.is_err()
+            {
+                break;
+            }
+        }
+    })
+}
+
 fn main() -> cosmic::iced::Result {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--toggle-menu")) {
+        use std::io::Write;
+        if let Err(err) = menu_socket()
+            .and_then(std::os::unix::net::UnixStream::connect)
+            .and_then(|mut socket| socket.write_all(&[1]))
+        {
+            eprintln!("Cannot toggle Launch Hub: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     cosmic::applet::run::<LaunchHub>(())
 }
 
@@ -31,45 +85,6 @@ fn launcher(query: &str) -> Command {
         cmd.args(["input", "--", query]);
     }
     cmd
-}
-
-fn search_field_style(focused: bool) -> cosmic::widget::text_input::Appearance {
-    let color = cosmic::iced::Color::from_rgb;
-    cosmic::widget::text_input::Appearance {
-        background: cosmic::iced::Color::WHITE.into(),
-        border_radius: 0.0.into(),
-        border_offset: None,
-        border_width: if focused { 2.0 } else { 1.0 },
-        border_color: if focused {
-            color(0.20, 0.45, 0.95)
-        } else {
-            color(0.72, 0.72, 0.72)
-        },
-        label_color: cosmic::iced::Color::BLACK,
-        placeholder_color: color(0.38, 0.38, 0.38),
-        selected_text_color: cosmic::iced::Color::WHITE,
-        selected_fill: color(0.20, 0.45, 0.95),
-        icon_color: Some(cosmic::iced::Color::BLACK),
-        text_color: Some(cosmic::iced::Color::BLACK),
-    }
-}
-
-fn category_matches(category: &str, app: &cosmic::desktop::DesktopEntryData) -> bool {
-    let has = |values: &[&str]| {
-        app.categories
-            .iter()
-            .any(|value| values.contains(&value.as_str()))
-    };
-    match category {
-        "" | "All" => true,
-        "Accessories" => has(&["Utility", "Accessories"]),
-        "Games" => has(&["Game"]),
-        "Internet" => has(&["Network", "WebBrowser", "Email", "Chat"]),
-        "Multimedia" => has(&["AudioVideo", "Audio", "Video", "Graphics"]),
-        "Office" => has(&["Office", "Calendar", "Finance"]),
-        "System" => has(&["System", "Settings", "Monitor"]),
-        _ => true,
-    }
 }
 
 struct Place {
@@ -160,7 +175,8 @@ struct LaunchHub {
     apps: Vec<cosmic::desktop::DesktopEntryData>,
     app_query: String,
     hovered_app: Option<String>,
-    category: String,
+    page: usize,
+    last_scroll: Option<Instant>,
     show_places: bool,
     places: Vec<Place>,
 }
@@ -176,7 +192,8 @@ enum Message {
     CloseMenu(window::Id),
     AppQuery(String),
     Hover(String, bool),
-    Category(String),
+    Page(usize),
+    Scroll(usize),
     Launch(String),
     Places(bool),
     OpenPlace(String),
@@ -196,14 +213,14 @@ impl cosmic::Application for LaunchHub {
     }
     fn init(core: Core, _: ()) -> (Self, Task<Message>) {
         let locales = vec!["en_US".to_string()];
-        let apps = cosmic::desktop::load_applications(&locales, false, None)
+        let mut apps: Vec<_> = cosmic::desktop::load_applications(&locales, false, None)
             .filter(|app| app.exec.is_some())
             .collect();
+        apps.sort_by_cached_key(|app| app.name.to_lowercase());
         (
             Self {
                 core,
                 apps,
-                category: "All".into(),
                 ..Default::default()
             },
             Task::none(),
@@ -211,10 +228,14 @@ impl cosmic::Application for LaunchHub {
     }
 
     fn subscription(&self) -> cosmic::iced::Subscription<Message> {
+        let shortcut = cosmic::iced::Subscription::run(listen_for_shortcut);
         if self.deadline.is_some() {
-            cosmic::iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick)
+            cosmic::iced::Subscription::batch([
+                shortcut,
+                cosmic::iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick),
+            ])
         } else {
-            cosmic::iced::Subscription::none()
+            shortcut
         }
     }
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -224,9 +245,9 @@ impl cosmic::Application for LaunchHub {
                 if let Some(id) = self.menu.take() {
                     return cosmic::iced::platform_specific::shell::wayland::commands::popup::destroy_popup(id);
                 }
-                if self.show_places {
-                    self.places = places();
-                }
+                self.show_places = false;
+                self.app_query.clear();
+                self.page = 0;
                 let id = window::Id::unique();
                 self.menu = Some(id);
                 let mut settings = self.core.applet.get_popup_settings(
@@ -256,16 +277,27 @@ impl cosmic::Application for LaunchHub {
             }
             Message::AppQuery(query) => {
                 self.hovered_app = None;
+                self.page = 0;
                 self.app_query = query;
                 return Task::none();
             }
-            Message::Category(category) => {
+            Message::Page(page) | Message::Scroll(page) => {
+                if matches!(message, Message::Scroll(_)) {
+                    if self
+                        .last_scroll
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(220))
+                    {
+                        return Task::none();
+                    }
+                    self.last_scroll = Some(Instant::now());
+                }
                 self.hovered_app = None;
-                self.category = category;
+                self.page = page;
                 return Task::none();
             }
             Message::Places(show) => {
                 if show != self.show_places {
+                    self.page = 0;
                     self.show_places = show;
                     self.app_query.clear();
                     self.hovered_app = None;
@@ -327,47 +359,46 @@ impl cosmic::Application for LaunchHub {
             .icon_button_from_handle(icon)
             .on_press(Message::ToggleMenu);
         let content: Element<'_, Message> = if applet.is_horizontal() {
+            // COSMIC paints focus 2 px outside the input. Allow for pixel rounding too.
+            const FOCUS_MARGIN: u16 = 3;
+            const GAP: u16 = 4;
             let button_width =
                 applet.suggested_size(false).0 + 2 * applet.suggested_padding(false).0;
             let field_width = applet
                 .suggested_bounds
                 .as_ref()
                 .filter(|r| r.width > 0.)
-                .map_or(164., |r| {
-                    (r.width - f32::from(button_width) - 32.).clamp(36., 196.)
-                });
-            let glass =
-                widget::button::custom(widget::icon::from_name("system-search-symbolic").size(16))
-                    .class(cosmic::theme::Button::Icon)
-                    .padding(4)
-                    .on_press(Message::Launcher);
-            let search: Element<'_, Message> = if field_width < 110. {
-                glass.into()
+                .map_or(192., |r| {
+                    (r.width - f32::from(button_width + GAP)).min(224.)
+                })
+                - f32::from(2 * FOCUS_MARGIN);
+            let search: Element<'_, Message> = if field_width < 138. {
+                applet
+                    .icon_button("system-search-symbolic")
+                    .on_press(Message::Launcher)
+                    .into()
             } else {
-                let field = widget::text_input("Search", self.query.as_str())
-                    .width(cosmic::iced::Length::Fixed(field_width))
-                    .size(14)
-                    .padding([5, 8])
-                    .style(cosmic::theme::TextInput::Custom {
-                        active: Box::new(|_| search_field_style(false)),
-                        error: Box::new(|_| search_field_style(false)),
-                        hovered: Box::new(|_| search_field_style(false)),
-                        focused: Box::new(|_| search_field_style(true)),
-                        disabled: Box::new(|_| search_field_style(false)),
-                    })
+                let field = widget::search_input("Search", self.query.as_str())
+                    .width(Length::Fixed(field_width))
                     .on_input(Message::Edited)
                     .on_paste(Message::Edited)
                     .on_submit(Message::Submit)
                     .on_unfocus(Message::Blur);
-                widget::row([])
-                    .spacing(4)
-                    .align_y(cosmic::iced::Alignment::Center)
-                    .push(glass)
-                    .push(field)
+                // The native leading icon is decorative. Give just its 32px
+                // slot a click target, leaving the rest of the field editable.
+                let glass = widget::mouse_area(
+                    widget::container(widget::row([]))
+                        .width(32)
+                        .height(Length::Fill),
+                )
+                .interaction(cosmic::iced::mouse::Interaction::Pointer)
+                .on_press(Message::Launcher);
+                widget::container(cosmic::iced::widget::Stack::new().push(field).push(glass))
+                    .padding(FOCUS_MARGIN)
                     .into()
             };
             widget::row([])
-                .spacing(4)
+                .spacing(GAP)
                 .align_y(cosmic::iced::Alignment::Center)
                 .push(apps)
                 .push(search)
@@ -468,49 +499,41 @@ impl cosmic::Application for LaunchHub {
                 .filter(|app| {
                     app.name.to_lowercase().contains(&q) || app.id.to_lowercase().contains(&q)
                 })
-                .filter(|app| category_matches(&self.category, app))
                 .collect();
-            let categories = [
-                "All",
-                "Accessories",
-                "Games",
-                "Internet",
-                "Multimedia",
-                "Office",
-                "System",
-            ];
-            let mut nav = widget::column([]).spacing(8).width(Length::Fixed(152.));
-            for category in categories {
-                let label = if self.category == category {
-                    format!("•  {category}")
-                } else {
-                    format!("    {category}")
-                };
-                nav =
-                    nav.push(button::text(label).on_press(Message::Category(category.to_owned())));
-            }
-            let mut grid = widget::column([]).spacing(12);
-            for row in apps.chunks(6) {
-                let mut line = widget::row([]).spacing(12);
+            let pages = apps.len().div_ceil(PAGE_SIZE).max(1);
+            let page = self.page.min(pages - 1);
+            let start = page * PAGE_SIZE;
+            let mut grid = widget::column([])
+                .spacing(8)
+                .height(Length::Fill)
+                .width(Length::Fill);
+            for row in apps[start..(start + PAGE_SIZE).min(apps.len())].chunks(COLUMNS) {
+                let mut line = widget::row([]).spacing(4);
                 for app in row {
                     let icon: Element<'_, Message> = match &app.icon {
                         freedesktop_desktop_entry::IconSource::Path(path) => {
                             widget::icon::icon(widget::icon::from_path(path.clone()))
-                                .size(44)
+                                .size(48)
                                 .into()
                         }
                         freedesktop_desktop_entry::IconSource::Name(name) => {
-                            widget::icon::from_name(name.clone()).size(44).into()
+                            widget::icon::from_name(name.clone()).size(48).into()
                         }
                     };
                     let tile = button::custom(
-                        widget::container(icon)
-                            .width(Length::Fixed(64.))
-                            .height(Length::Fixed(64.))
+                        widget::column([])
                             .align_x(cosmic::iced::Alignment::Center)
-                            .align_y(cosmic::iced::Alignment::Center),
+                            .spacing(6)
+                            .push(icon)
+                            .push(
+                                text(app.name.as_str())
+                                    .size(13)
+                                    .width(108)
+                                    .center()
+                                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
+                            ),
                     )
-                    .padding(8)
+                    .padding([7, 6])
                     .class(cosmic::theme::Button::Icon)
                     .on_press(Message::Launch(app.id.clone()));
                     let tile = widget::mouse_area(tile)
@@ -523,15 +546,56 @@ impl cosmic::Application for LaunchHub {
             if apps.is_empty() {
                 grid = grid.push(text("No matching applications"));
             }
-            widget::row([])
-                .spacing(20)
-                .push(nav)
-                .push(
-                    widget::scrollable(grid)
+            let mut content = widget::column([]).height(Length::Fill).push(grid);
+            if pages > 1 {
+                let previous = page.saturating_sub(1);
+                let next = (page + 1).min(pages - 1);
+                let mut pager = widget::row([])
+                    .align_y(cosmic::iced::Alignment::Center)
+                    .push(
+                        button::text("‹")
+                            .on_press_maybe((page > 0).then_some(Message::Page(previous))),
+                    );
+                if pages <= 16 {
+                    for i in 0..pages {
+                        let dot = if i == page { "●" } else { "○" };
+                        pager = pager.push(
+                            button::custom(text(dot).size(12))
+                                .padding([6, 7])
+                                .class(cosmic::theme::Button::Icon)
+                                .on_press(Message::Page(i)),
+                        );
+                    }
+                } else {
+                    pager = pager.push(text(format!("{} / {pages}", page + 1)).size(13));
+                }
+                pager = pager.push(
+                    button::text("›").on_press_maybe((page < next).then_some(Message::Page(next))),
+                );
+                content = content.push(
+                    widget::container(pager)
                         .width(Length::Fill)
-                        .height(Length::Fill),
-                )
-                .into()
+                        .align_x(cosmic::iced::Alignment::Center),
+                );
+                widget::mouse_area(content)
+                    .on_scroll(move |delta| {
+                        use cosmic::iced::mouse::ScrollDelta;
+                        let (x, y) = match delta {
+                            ScrollDelta::Lines { x, y } | ScrollDelta::Pixels { x, y } => (x, y),
+                        };
+                        let motion = if y.abs() >= x.abs() { y } else { x };
+                        Message::Scroll(if motion < 0. {
+                            next
+                        } else if motion > 0. {
+                            previous
+                        } else {
+                            page
+                        })
+                    })
+                    .into()
+            } else {
+                content.into()
+            }
         };
         let body = body.push(content);
         let surface = widget::container(body).style(|theme: &cosmic::Theme| {
