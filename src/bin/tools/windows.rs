@@ -52,8 +52,68 @@ cctk::delegate_toplevel_manager!(Desktop);
 cctk::delegate_workspace!(Desktop);
 wayland_client::delegate_noop!(Desktop:ignore WlSeat);
 
-pub fn list(target: Option<&str>) -> Result<Vec<super::Entry>, Box<dyn std::error::Error>> {
-    let conn = Connection::connect_to_env()?;
+use cosmic::cctk::cosmic_protocols::{
+    toplevel_info::v1::client::zcosmic_toplevel_handle_v1::{State, ZcosmicToplevelHandleV1},
+    toplevel_management::v1::client::zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1,
+};
+use cosmic::iced::futures::channel::mpsc;
+use std::os::{fd::FromRawFd, unix::net::UnixStream};
+
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub app: String,
+    pub title: String,
+    pub workspace: String,
+    pub active: bool,
+    handle: ZcosmicToplevelHandleV1,
+    manager: ZcosmicToplevelManagerV1,
+    seat: WlSeat,
+    conn: Connection,
+}
+
+impl Window {
+    pub fn focus(&self) -> Result<(), String> {
+        use wayland_client::Proxy;
+        if !self.handle.is_alive() {
+            return Err("Window closed".into());
+        }
+        self.manager.activate(&self.handle, &self.seat);
+        self.conn.flush().map_err(|e| e.to_string())
+    }
+}
+
+pub fn subscribe() -> mpsc::UnboundedReceiver<super::Msg> {
+    let (tx, rx) = mpsc::unbounded();
+    std::thread::spawn(move || {
+        if let Err(error) = watch(&tx) {
+            eprintln!("COSMIC window tracking failed: {error}");
+            let _ = tx.unbounded_send(super::Msg::Windows(Err(error.to_string())));
+        }
+    });
+    rx
+}
+
+fn watch(tx: &mpsc::UnboundedSender<super::Msg>) -> Result<(), Box<dyn std::error::Error>> {
+    // The panel's WAYLAND_SOCKET only hosts the applet surface. The panel
+    // passes a separate compositor connection for X-HostWaylandDisplay.
+    static HOST: std::sync::OnceLock<Result<Connection, String>> = std::sync::OnceLock::new();
+    let conn = HOST
+        .get_or_init(|| {
+            match std::env::var("X_PRIVILEGED_WAYLAND_SOCKET") {
+                Ok(value) => {
+                    let fd = value.parse::<i32>().map_err(|e| e.to_string())?;
+                    if fd < 3 {
+                        return Err("Invalid compositor socket".into());
+                    }
+                    // SAFETY: the panel transfers this fd to the applet. OnceLock
+                    // takes ownership exactly once and we use no token helper.
+                    Connection::from_socket(unsafe { UnixStream::from_raw_fd(fd) })
+                }
+                Err(_) => Connection::connect_to_env(),
+            }
+            .map_err(|e| e.to_string())
+        })
+        .clone()?;
     let (globals, mut queue) = registry_queue_init(&conn)?;
     let q = queue.handle();
     let registry = RegistryState::new(&globals);
@@ -68,34 +128,44 @@ pub fn list(target: Option<&str>) -> Result<Vec<super::Entry>, Box<dyn std::erro
     for _ in 0..3 {
         queue.roundtrip(&mut state)?;
     }
-    let mut rows = Vec::new();
-    for w in state.info.toplevels() {
-        if w.identifier.is_empty() {
-            continue;
+
+    let mut initial = true;
+    loop {
+        let mut windows = Vec::new();
+        for w in state.info.toplevels() {
+            let handle = w
+                .cosmic_toplevel
+                .clone()
+                .ok_or("COSMIC window controls unavailable")?;
+            let workspace = w
+                .workspace
+                .iter()
+                .filter_map(|h| state.workspaces.workspace_info(h))
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            windows.push(Window {
+                app: w.app_id.clone(),
+                title: w.title.clone(),
+                workspace,
+                active: w.state.contains(&State::Activated),
+                handle,
+                manager: state.manager.manager.clone(),
+                seat: seat.clone(),
+                conn: conn.clone(),
+            });
         }
-        if Some(w.identifier.as_str()) == target {
-            state
-                .manager
-                .manager
-                .activate(w.cosmic_toplevel.as_ref().ok_or("Window closed")?, &seat);
-            conn.flush()?;
-            return Ok(vec![]);
+        if initial {
+            println!(
+                "COSMIC window tracking connected with {} windows",
+                windows.len()
+            );
+            initial = false;
         }
-        let ws = w
-            .workspace
-            .iter()
-            .filter_map(|h| state.workspaces.workspace_info(h))
-            .map(|v| v.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        rows.push(super::Entry {
-            label: format!("{} · {}  {}", ws, w.app_id, w.title),
-            actions: vec![("Focus".into(), vec![w.identifier.clone()])],
-        });
+        if tx.unbounded_send(super::Msg::Windows(Ok(windows))).is_err() {
+            break;
+        }
+        queue.blocking_dispatch(&mut state)?;
     }
-    if target.is_some() {
-        return Err("Window closed".into());
-    }
-    rows.sort_by(|a, b| a.label.cmp(&b.label));
-    Ok(rows)
+    Ok(())
 }

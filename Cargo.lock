@@ -4776,11 +4776,14 @@ dependencies = [
 name = "soltros-cosmic-applets"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "freedesktop-desktop-entry",
  "libcosmic",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]

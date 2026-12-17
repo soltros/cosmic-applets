@@ -44,6 +44,18 @@ Smart Tray adapts [System76’s Status Area](https://github.com/pop-os/cosmic-ap
 with a persistent drawer, visibility rules, ordering and attention handling.
 Its source is distributed under [GPL-3.0-only](smart-tray/LICENSE).
 
+## Window Tray
+
+Click an idle pin to launch its app or a running app to focus its window.
+When several windows share a button, click it to choose a window by title
+and workspace. In icon mode, the number beside the icon shows the window count.
+
+Open **+** and choose **Group** beside a pin to add another running or installed
+app to it. Choose **Separate** to undo that choice. Apps with their own pins
+stay independent. **Ungroup windows** temporarily gives every window its own
+button. **Group by app** restores your groups. These choices are saved in
+`~/.config/cosmic-applets/window-groups.json` or the equivalent XDG directory.
+
 ## Desktop tools
 
 Add each tool independently. The shared Rust popup runs an embedded Python 3

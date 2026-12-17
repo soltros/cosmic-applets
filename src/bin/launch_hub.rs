@@ -1,13 +1,25 @@
 use cosmic::{
     Element,
     app::{Core, Task},
-    iced::{Length, window},
+    iced::{Length, Limits, window},
     widget::{self, button, text},
 };
 use std::{
     process::Command,
     time::{Duration, Instant},
 };
+
+const MENU_WIDTH: f32 = 780.;
+const MENU_HEIGHT: f32 = 600.;
+
+// Both the Wayland positioner and libcosmic's autosizer default to 360 px.
+fn menu_limits() -> Limits {
+    Limits::NONE
+        .min_width(MENU_WIDTH)
+        .max_width(MENU_WIDTH)
+        .min_height(MENU_HEIGHT)
+        .max_height(MENU_HEIGHT)
+}
 
 fn main() -> cosmic::iced::Result {
     cosmic::applet::run::<LaunchHub>(())
@@ -42,6 +54,103 @@ fn search_field_style(focused: bool) -> cosmic::widget::text_input::Appearance {
     }
 }
 
+fn category_matches(category: &str, app: &cosmic::desktop::DesktopEntryData) -> bool {
+    let has = |values: &[&str]| {
+        app.categories
+            .iter()
+            .any(|value| values.contains(&value.as_str()))
+    };
+    match category {
+        "" | "All" => true,
+        "Accessories" => has(&["Utility", "Accessories"]),
+        "Games" => has(&["Game"]),
+        "Internet" => has(&["Network", "WebBrowser", "Email", "Chat"]),
+        "Multimedia" => has(&["AudioVideo", "Audio", "Video", "Graphics"]),
+        "Office" => has(&["Office", "Calendar", "Finance"]),
+        "System" => has(&["System", "Settings", "Monitor"]),
+        _ => true,
+    }
+}
+
+struct Place {
+    label: String,
+    uri: String,
+    icon: &'static str,
+}
+
+fn places() -> Vec<Place> {
+    let mut items = Vec::new();
+    for (label, icon, path) in [
+        ("Home", "user-home", dirs::home_dir()),
+        ("Desktop", "user-desktop", dirs::desktop_dir()),
+        ("Documents", "folder-documents", dirs::document_dir()),
+        ("Downloads", "folder-download", dirs::download_dir()),
+        ("Pictures", "folder-pictures", dirs::picture_dir()),
+        ("Music", "folder-music", dirs::audio_dir()),
+        ("Videos", "folder-videos", dirs::video_dir()),
+    ] {
+        let Some(path) = path.or_else(|| dirs::home_dir().map(|home| home.join(label))) else {
+            continue;
+        };
+        let Ok(uri) = url::Url::from_file_path(&path) else {
+            continue;
+        };
+        if path.is_dir() && !items.iter().any(|item: &Place| item.uri == uri.as_str()) {
+            items.push(Place {
+                label: label.into(),
+                icon,
+                uri: uri.into(),
+            });
+        }
+    }
+    let files = dirs::config_dir()
+        .into_iter()
+        .flat_map(|dir| [dir.join("gtk-4.0/bookmarks"), dir.join("gtk-3.0/bookmarks")])
+        .chain(dirs::home_dir().map(|home| home.join(".gtk-bookmarks")));
+    for file in files {
+        let Ok(data) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        for line in data.lines() {
+            let (uri, alias) = line.split_once(' ').unwrap_or((line, ""));
+            let Ok(target) = url::Url::parse(uri) else {
+                continue;
+            };
+            if items
+                .iter()
+                .any(|item| item.uri.trim_end_matches('/') == uri.trim_end_matches('/'))
+            {
+                continue;
+            }
+            let leaf = target
+                .path()
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or("");
+            let label = if !alias.trim().is_empty() {
+                alias.trim().to_owned()
+            } else if leaf.is_empty() {
+                target.host_str().unwrap_or("File System").to_owned()
+            } else {
+                percent_encoding::percent_decode_str(leaf)
+                    .decode_utf8_lossy()
+                    .into_owned()
+            };
+            items.push(Place {
+                label,
+                uri: uri.into(),
+                icon: if target.scheme() == "file" {
+                    "folder"
+                } else {
+                    "folder-remote"
+                },
+            });
+        }
+    }
+    items
+}
+
 #[derive(Default)]
 struct LaunchHub {
     core: Core,
@@ -50,6 +159,10 @@ struct LaunchHub {
     menu: Option<window::Id>,
     apps: Vec<cosmic::desktop::DesktopEntryData>,
     app_query: String,
+    hovered_app: Option<String>,
+    category: String,
+    show_places: bool,
+    places: Vec<Place>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,7 +175,11 @@ enum Message {
     ToggleMenu,
     CloseMenu(window::Id),
     AppQuery(String),
+    Hover(String, bool),
+    Category(String),
     Launch(String),
+    Places(bool),
+    OpenPlace(String),
 }
 
 impl cosmic::Application for LaunchHub {
@@ -86,6 +203,7 @@ impl cosmic::Application for LaunchHub {
             Self {
                 core,
                 apps,
+                category: "All".into(),
                 ..Default::default()
             },
             Task::none(),
@@ -102,19 +220,25 @@ impl cosmic::Application for LaunchHub {
     fn update(&mut self, message: Message) -> Task<Message> {
         let mut command = match message {
             Message::ToggleMenu => {
+                self.hovered_app = None;
                 if let Some(id) = self.menu.take() {
                     return cosmic::iced::platform_specific::shell::wayland::commands::popup::destroy_popup(id);
                 }
+                if self.show_places {
+                    self.places = places();
+                }
                 let id = window::Id::unique();
                 self.menu = Some(id);
+                let mut settings = self.core.applet.get_popup_settings(
+                    self.core.main_window_id().unwrap(),
+                    id,
+                    None,
+                    None,
+                    None,
+                );
+                settings.positioner.size_limits = menu_limits();
                 return cosmic::iced::platform_specific::shell::wayland::commands::popup::get_popup(
-                    self.core.applet.get_popup_settings(
-                        self.core.main_window_id().unwrap(),
-                        id,
-                        None,
-                        None,
-                        None,
-                    ),
+                    settings,
                 );
             }
             Message::CloseMenu(id) if self.menu == Some(id) => {
@@ -122,16 +246,44 @@ impl cosmic::Application for LaunchHub {
                 return Task::none();
             }
             Message::CloseMenu(_) => return Task::none(),
+            Message::Hover(id, entered) => {
+                if entered {
+                    self.hovered_app = Some(id);
+                } else if self.hovered_app.as_ref() == Some(&id) {
+                    self.hovered_app = None;
+                }
+                return Task::none();
+            }
             Message::AppQuery(query) => {
+                self.hovered_app = None;
                 self.app_query = query;
                 return Task::none();
             }
-            Message::Launch(id) => {
-                self.menu = None;
-                std::thread::spawn(move || {
-                    let _ = Command::new("gtk-launch").arg(id).spawn();
-                });
+            Message::Category(category) => {
+                self.hovered_app = None;
+                self.category = category;
                 return Task::none();
+            }
+            Message::Places(show) => {
+                if show != self.show_places {
+                    self.show_places = show;
+                    self.app_query.clear();
+                    self.hovered_app = None;
+                    if show {
+                        self.places = places();
+                    }
+                }
+                return Task::none();
+            }
+            Message::OpenPlace(uri) => {
+                let mut cmd = Command::new("gio");
+                cmd.args(["open", &uri]);
+                cmd
+            }
+            Message::Launch(id) => {
+                let mut cmd = Command::new("gtk-launch");
+                cmd.arg(id);
+                cmd
             }
             Message::Edited(value) => {
                 self.query = value;
@@ -162,7 +314,10 @@ impl cosmic::Application for LaunchHub {
                 Err(e) => eprintln!("Launch Hub could not start the requested app: {e}"),
             }
         });
-        Task::none()
+        self.menu.take().map_or_else(
+            Task::none,
+            cosmic::iced::platform_specific::shell::wayland::commands::popup::destroy_popup,
+        )
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -237,39 +392,167 @@ impl cosmic::Application for LaunchHub {
 
     fn view_window(&self, _: window::Id) -> Element<'_, Message> {
         let q = self.app_query.to_lowercase();
-        let apps: Vec<_> = self
-            .apps
-            .iter()
-            .filter(|app| app.name.to_lowercase().contains(&q))
-            .take(90)
-            .collect();
-        let mut body = widget::column([]).spacing(12).width(440).padding(18);
-        body = body.push(
-            widget::text_input("Find an application", &self.app_query).on_input(Message::AppQuery),
-        );
-        let mut grid = widget::column([]).spacing(6);
-        for row in apps.chunks(4) {
-            let mut line = widget::row([]).spacing(6).width(Length::Fill);
-            for app in row {
-                let card = widget::column([])
-                    .spacing(8)
-                    .align_x(cosmic::iced::Alignment::Center)
-                    .push(widget::icon::from_name(app.id.to_lowercase()).size(32))
-                    .push(text(app.name.as_str()).size(12));
-                line = line.push(
-                    button::custom(card)
-                        .padding(10)
-                        .width(Length::Fill)
-                        .on_press(Message::Launch(app.id.clone())),
-                );
+        use cosmic::iced::core::text::{Ellipsize, EllipsizeHeightLimit};
+        let mut header = widget::row([])
+            .spacing(8)
+            .align_y(cosmic::iced::Alignment::Center);
+        for (label, show) in [("Applications", false), ("Places", true)] {
+            let tab = if self.show_places == show {
+                button::suggested(label)
+            } else {
+                button::text(label)
+            };
+            header = header.push(tab.on_press(Message::Places(show)));
+        }
+        let caption = self
+            .hovered_app
+            .as_ref()
+            .and_then(|id| self.apps.iter().find(|a| &a.id == id))
+            .map_or("", |app| app.name.as_str());
+        header = header
+            .push(
+                text(caption)
+                    .width(Length::Fill)
+                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
+            )
+            .push(button::text("×").on_press(Message::ToggleMenu));
+        let placeholder = if self.show_places {
+            "Search places"
+        } else {
+            "Search applications"
+        };
+        let body = widget::column([])
+            .width(MENU_WIDTH)
+            .height(MENU_HEIGHT)
+            .padding(20)
+            .spacing(16)
+            .push(header)
+            .push(widget::text_input(placeholder, &self.app_query).on_input(Message::AppQuery));
+        let content: Element<'_, Message> = if self.show_places {
+            let mut grid = widget::column([]).spacing(8);
+            let matches: Vec<_> = self
+                .places
+                .iter()
+                .filter(|place| place.label.to_lowercase().contains(&q))
+                .collect();
+            for pair in matches.chunks(2) {
+                let mut row = widget::row([]).spacing(12);
+                for place in pair {
+                    let item = widget::row([])
+                        .spacing(14)
+                        .align_y(cosmic::iced::Alignment::Center)
+                        .push(widget::icon::from_name(place.icon).size(32))
+                        .push(
+                            text(place.label.as_str())
+                                .width(Length::Fill)
+                                .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
+                        );
+                    row = row.push(
+                        button::custom(item)
+                            .class(cosmic::theme::Button::Standard)
+                            .width(352)
+                            .padding(12)
+                            .on_press(Message::OpenPlace(place.uri.clone())),
+                    );
+                }
+                grid = grid.push(row);
             }
-            grid = grid.push(line);
-        }
-        if apps.is_empty() {
-            grid = grid.push(text("No matching applications"));
-        }
-        body = body.push(widget::container(widget::scrollable(grid)).max_height(420));
-        self.core.applet.popup_container(body).into()
+            if matches.is_empty() {
+                grid = grid.push(text("No matching places"));
+            }
+            widget::scrollable(grid).height(Length::Fill).into()
+        } else {
+            let apps: Vec<_> = self
+                .apps
+                .iter()
+                .filter(|app| {
+                    app.name.to_lowercase().contains(&q) || app.id.to_lowercase().contains(&q)
+                })
+                .filter(|app| category_matches(&self.category, app))
+                .collect();
+            let categories = [
+                "All",
+                "Accessories",
+                "Games",
+                "Internet",
+                "Multimedia",
+                "Office",
+                "System",
+            ];
+            let mut nav = widget::column([]).spacing(8).width(Length::Fixed(152.));
+            for category in categories {
+                let label = if self.category == category {
+                    format!("•  {category}")
+                } else {
+                    format!("    {category}")
+                };
+                nav =
+                    nav.push(button::text(label).on_press(Message::Category(category.to_owned())));
+            }
+            let mut grid = widget::column([]).spacing(12);
+            for row in apps.chunks(6) {
+                let mut line = widget::row([]).spacing(12);
+                for app in row {
+                    let icon: Element<'_, Message> = match &app.icon {
+                        freedesktop_desktop_entry::IconSource::Path(path) => {
+                            widget::icon::icon(widget::icon::from_path(path.clone()))
+                                .size(44)
+                                .into()
+                        }
+                        freedesktop_desktop_entry::IconSource::Name(name) => {
+                            widget::icon::from_name(name.clone()).size(44).into()
+                        }
+                    };
+                    let tile = button::custom(
+                        widget::container(icon)
+                            .width(Length::Fixed(64.))
+                            .height(Length::Fixed(64.))
+                            .align_x(cosmic::iced::Alignment::Center)
+                            .align_y(cosmic::iced::Alignment::Center),
+                    )
+                    .padding(8)
+                    .class(cosmic::theme::Button::Icon)
+                    .on_press(Message::Launch(app.id.clone()));
+                    let tile = widget::mouse_area(tile)
+                        .on_enter(Message::Hover(app.id.clone(), true))
+                        .on_exit(Message::Hover(app.id.clone(), false));
+                    line = line.push(tile);
+                }
+                grid = grid.push(line);
+            }
+            if apps.is_empty() {
+                grid = grid.push(text("No matching applications"));
+            }
+            widget::row([])
+                .spacing(20)
+                .push(nav)
+                .push(
+                    widget::scrollable(grid)
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                )
+                .into()
+        };
+        let body = body.push(content);
+        let surface = widget::container(body).style(|theme: &cosmic::Theme| {
+            let palette = theme.cosmic();
+            let mut background: cosmic::iced::Color = palette.background(false).base.into();
+            background.a = 1.;
+            cosmic::iced::widget::container::Style {
+                background: Some(background.into()),
+                border: cosmic::iced::Border {
+                    radius: palette.corner_radii.radius_m.into(),
+                    width: 1.,
+                    color: palette.background(false).divider.into(),
+                },
+                ..Default::default()
+            }
+        });
+        self.core
+            .applet
+            .popup_container(surface)
+            .limits(menu_limits())
+            .into()
     }
 }
 
@@ -334,7 +617,7 @@ fn panel_accepts_keyboard_input() {
     );
     actions.retain(|m| !matches!(m, Message::Blur));
     assert!(
-        matches!(&actions[..],[Message::Applications,Message::Launcher, Message::Edited(s)] if s=="f"),
+        matches!(&actions[..],[Message::ToggleMenu,Message::Launcher, Message::Edited(s)] if s=="f"),
         "{actions:?}"
     );
 }
