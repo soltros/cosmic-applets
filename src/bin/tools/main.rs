@@ -1,3 +1,4 @@
+mod theme_icons;
 mod windows;
 use cosmic::{
     Element,
@@ -172,21 +173,24 @@ impl Tool {
         }
     }
     fn icon_for(&self, id: &str, size: u16) -> Element<'_, Msg> {
-        match self
+        let source = self
             .applications
             .iter()
             .find(|app| app.id == id)
-            .map(|app| &app.icon)
-        {
-            Some(freedesktop_desktop_entry::IconSource::Path(path)) => {
-                widget::icon::icon(widget::icon::from_path(path.clone()))
-                    .size(size)
-                    .into()
-            }
-            Some(freedesktop_desktop_entry::IconSource::Name(name)) => {
-                widget::icon::from_name(name.clone()).size(size).into()
-            }
-            None => widget::icon::from_name(id.to_lowercase()).size(size).into(),
+            .map(|app| &app.icon);
+        if let Some(handle) = theme_icons::application(id, source) {
+            widget::icon::icon(handle).size(size).into()
+        } else {
+            let initial = self
+                .app_name(id)
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
+            widget::container(text(initial).size(f32::from(size) * 0.6))
+                .center(size)
+                .into()
         }
     }
     fn app_id_for_window(&self, raw_id: &str) -> String {

@@ -37,7 +37,7 @@ fn search_field_style(focused: bool) -> cosmic::widget::text_input::Appearance {
     let color = cosmic::iced::Color::from_rgb;
     cosmic::widget::text_input::Appearance {
         background: cosmic::iced::Color::WHITE.into(),
-        border_radius: 7.0.into(),
+        border_radius: 0.0.into(),
         border_offset: None,
         border_width: if focused { 2.0 } else { 1.0 },
         border_color: if focused {
@@ -344,7 +344,7 @@ impl cosmic::Application for LaunchHub {
             let search: Element<'_, Message> = if field_width < 110. {
                 glass.into()
             } else {
-                let field = widget::text_input("Search apps", self.query.as_str())
+                let field = widget::text_input("Search", self.query.as_str())
                     .width(cosmic::iced::Length::Fixed(field_width))
                     .size(14)
                     .padding([5, 8])
