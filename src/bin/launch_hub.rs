@@ -11,6 +11,7 @@ use std::{
 
 const MENU_WIDTH: f32 = 780.;
 const MENU_HEIGHT: f32 = 600.;
+const MENU_SEARCH: &str = "launch-hub-menu-search";
 const COLUMNS: usize = 6;
 const PAGE_SIZE: usize = COLUMNS * 4;
 
@@ -189,6 +190,7 @@ enum Message {
     Tick,
     Blur,
     ToggleMenu,
+    MenuOpened(window::Id),
     CloseMenu(window::Id),
     AppQuery(String),
     Hover(String, bool),
@@ -228,14 +230,17 @@ impl cosmic::Application for LaunchHub {
     }
 
     fn subscription(&self) -> cosmic::iced::Subscription<Message> {
-        let shortcut = cosmic::iced::Subscription::run(listen_for_shortcut);
+        let menu_events = cosmic::iced::Subscription::batch([
+            cosmic::iced::Subscription::run(listen_for_shortcut),
+            window::open_events().map(Message::MenuOpened),
+        ]);
         if self.deadline.is_some() {
             cosmic::iced::Subscription::batch([
-                shortcut,
+                menu_events,
                 cosmic::iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick),
             ])
         } else {
-            shortcut
+            menu_events
         }
     }
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -261,6 +266,13 @@ impl cosmic::Application for LaunchHub {
                 return cosmic::iced::platform_specific::shell::wayland::commands::popup::get_popup(
                     settings,
                 );
+            }
+            Message::MenuOpened(id) => {
+                // The popup's widget tree is available only after Wayland configures it.
+                if self.menu == Some(id) {
+                    return widget::text_input::focus(widget::Id::new(MENU_SEARCH));
+                }
+                return Task::none();
             }
             Message::CloseMenu(id) if self.menu == Some(id) => {
                 self.menu = None;
@@ -458,7 +470,11 @@ impl cosmic::Application for LaunchHub {
             .padding(20)
             .spacing(16)
             .push(header)
-            .push(widget::text_input(placeholder, &self.app_query).on_input(Message::AppQuery));
+            .push(
+                widget::text_input(placeholder, &self.app_query)
+                    .id(widget::Id::new(MENU_SEARCH))
+                    .on_input(Message::AppQuery),
+            );
         let content: Element<'_, Message> = if self.show_places {
             let mut grid = widget::column([]).spacing(8);
             let matches: Vec<_> = self
@@ -620,12 +636,29 @@ impl cosmic::Application for LaunchHub {
     }
 }
 
+#[cfg(test)]
+fn type_f() -> cosmic::iced::Event {
+    use cosmic::iced::{Event, keyboard};
+    let key = keyboard::Key::Character("f".into());
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::default(),
+        repeat: false,
+        text: Some("f".into()),
+    })
+}
+
 #[test]
 fn panel_accepts_keyboard_input() {
     use cosmic::{
         Application, Renderer,
         iced::{
-            core::{Event, Font, Point, Size, clipboard, keyboard, mouse},
+            core::{Event, Font, Point, Size, clipboard, mouse},
             runtime::UserInterface,
         },
     };
@@ -660,20 +693,8 @@ fn panel_accepts_keyboard_input() {
         );
     }
 
-    let key = keyboard::Key::Character("f".into());
-    let event = Event::Keyboard(keyboard::Event::KeyPressed {
-        key: key.clone(),
-        modified_key: key,
-        physical_key: keyboard::key::Physical::Unidentified(
-            keyboard::key::NativeCode::Unidentified,
-        ),
-        location: keyboard::Location::Standard,
-        modifiers: keyboard::Modifiers::default(),
-        repeat: false,
-        text: Some("f".into()),
-    });
     let _ = ui.update(
-        &[event],
+        &[type_f()],
         mouse::Cursor::Available(Point::new(150., 18.)),
         &mut renderer,
         &mut clipboard::Null,
@@ -682,6 +703,51 @@ fn panel_accepts_keyboard_input() {
     actions.retain(|m| !matches!(m, Message::Blur));
     assert!(
         matches!(&actions[..],[Message::ToggleMenu,Message::Launcher, Message::Edited(s)] if s=="f"),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn menu_accepts_first_key_without_click() {
+    use cosmic::iced::{
+        futures::{FutureExt, StreamExt},
+        runtime::{Action, task},
+    };
+    use cosmic::{
+        Application, Renderer,
+        iced::{
+            core::{Font, Size, clipboard, mouse},
+            runtime::UserInterface,
+        },
+    };
+    let id = window::Id::unique();
+    let mut app = LaunchHub {
+        menu: Some(id),
+        ..Default::default()
+    };
+    let focus = app.update(Message::MenuOpened(id));
+    let mut stream = task::into_stream(focus).unwrap();
+    let Some(Some(Action::Widget(mut operation))) = stream.next().now_or_never() else {
+        panic!("Opening the menu must immediately request search focus");
+    };
+    let mut renderer = Renderer::new(Font::DEFAULT, 14.0.into());
+    let mut ui = UserInterface::build(
+        app.view_window(id),
+        Size::new(MENU_WIDTH, MENU_HEIGHT),
+        Default::default(),
+        &mut renderer,
+    );
+    ui.operate(&renderer, operation.as_mut());
+    let mut actions = Vec::new();
+    let _ = ui.update(
+        &[type_f()],
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut actions,
+    );
+    assert!(
+        matches!(&actions[..], [Message::AppQuery(s)] if s == "f"),
         "{actions:?}"
     );
 }
