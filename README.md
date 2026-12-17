@@ -109,6 +109,13 @@ wl-paste --type image --watch cliphist store
 - **ChatGPT** and **Gemini** open app-owned GTK windows with embedded WebKitGTK
   views. They do not launch the default browser.
 
+## Icon Browser
+
+Icon Browser is a standalone COSMIC window for searching installed icon themes.
+Select an icon to preview its file and theme, then copy its icon name. It searches
+icons under the XDG icon directories, including COSMIC, Adwaita, Papirus, and
+other installed themes. Launch it from the application launcher after installing.
+
 The Tailscale daemon and CLI must be installed and authorized. `tailscale file
 cp` follows Tailscale's normal file-drop behavior; the recipient must be online
 and able to receive files. AI applets use an embedded WebKitGTK profile and do

@@ -22,7 +22,7 @@ struct Entry {
 }
 type ResultRows = Result<Vec<Entry>, String>;
 fn fetch(tool: &str, args: Vec<String>) -> ResultRows {
-    if tool == "windows" {
+    if matches!(tool, "windows" | "window-tray") {
         return windows::list(args.first().map(String::as_str)).map_err(|e| e.to_string());
     }
     let mut child = Command::new("python3")
@@ -144,6 +144,76 @@ impl Tool {
         self.error = None;
         self.busy = false;
     }
+
+    fn window_tray(&self) -> Element<'_, Msg> {
+        let query = self.query.to_lowercase();
+        let matches: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| row.label.to_lowercase().contains(&query))
+            .take(60)
+            .collect();
+        let mut body = widget::column([]).spacing(12).width(620).padding(18);
+        let mut header = widget::row([])
+            .spacing(8)
+            .align_y(cosmic::iced::Alignment::Center)
+            .push(
+                widget::container(
+                    widget::column([])
+                        .spacing(2)
+                        .push(text::heading("Window Tray"))
+                        .push(text(format!("{} open windows", self.rows.len()))),
+                )
+                .width(Length::Fill),
+            );
+        if !self.busy {
+            header = header.push(button::text("Refresh").on_press(Msg::Run(vec![])));
+        }
+        body = body
+            .push(header)
+            .push(widget::text_input("Search open windows", &self.query).on_input(Msg::Query));
+        if let Some(error) = &self.error {
+            body = body.push(text(error.as_str()));
+        }
+        let mut grid = widget::column([]).spacing(8);
+        for row in matches.chunks(3) {
+            let mut line = widget::row([]).spacing(8).width(Length::Fill);
+            for item in row {
+                let (meta, title) = item
+                    .label
+                    .split_once("  ")
+                    .unwrap_or(("Window", &item.label));
+                let app_id = meta.rsplit_once(" · ").map(|(_, id)| id).unwrap_or(meta);
+                let card = widget::column([])
+                    .spacing(8)
+                    .align_x(cosmic::iced::Alignment::Center)
+                    .push(widget::icon::from_name(app_id.to_lowercase()).size(30))
+                    .push(text(title.trim()).size(14))
+                    .push(text(meta.trim()).size(11));
+                let action = item
+                    .actions
+                    .first()
+                    .map(|(_, args)| args.clone())
+                    .unwrap_or_default();
+                line = line.push(
+                    button::custom(card)
+                        .padding(12)
+                        .width(Length::Fill)
+                        .on_press(Msg::Run(action)),
+                );
+            }
+            grid = grid.push(line);
+        }
+        if matches.is_empty() {
+            grid = grid.push(text(if self.rows.is_empty() {
+                "No open windows"
+            } else {
+                "No matching windows"
+            }));
+        }
+        body = body.push(widget::container(widget::scrollable(grid)).max_height(460));
+        self.core.applet.popup_container(body).into()
+    }
 }
 impl cosmic::Application for Tool {
     type Executor = cosmic::executor::Default;
@@ -199,6 +269,12 @@ impl cosmic::Application for Tool {
             .into()
     }
     fn view_window(&self, _: window::Id) -> Element<'_, Msg> {
+        if self.kind == "window-tray" {
+            return self.window_tray();
+        }
+        if self.kind == "windows" {
+            return self.window_tray();
+        }
         let mut body = widget::column([]).spacing(10).width(390).padding(14);
         let mut header =
             widget::row([]).push(widget::container(text::heading(&self.title)).width(Length::Fill));
@@ -246,6 +322,7 @@ impl cosmic::Application for Tool {
         body = body.push(widget::container(widget::scrollable(list)).max_height(430));
         self.core.applet.popup_container(body).into()
     }
+
     fn subscription(&self) -> cosmic::iced::Subscription<Msg> {
         if self.kind == "monitor" {
             cosmic::iced::time::every(std::time::Duration::from_secs(3)).map(|_| Msg::Tick)

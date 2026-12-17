@@ -30,6 +30,7 @@ install -d "$bin_dir" "$app_dir"
 for name in tailscale caffeine chatgpt gemini drawer launch-hub smart-tray tools; do
   install -m 755 "target/release/cosmic-applet-$name" "$bin_dir/cosmic-applet-$name"
 done
+install -m 755 target/release/cosmic-icon-browser "$bin_dir/cosmic-icon-browser"
 install -d "$data_home/cosmic-applets"
 install -m 644 data/ai-webview.js "$data_home/cosmic-applets/ai-webview.js"
 
@@ -73,6 +74,18 @@ write_desktop gemini "Gemini" user-available-symbolic io.github.soltros.CosmicGe
 write_desktop drawer "Applet Drawer" view-grid-symbolic io.github.soltros.CosmicAppletDrawer
 write_desktop launch-hub "Launch Hub" applications-other io.github.soltros.CosmicLaunchHub X-HostWaylandDisplay=true
 
+cat > "$app_dir/io.github.soltros.CosmicIconBrowser.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Icon Browser
+Comment=Browse and copy installed icon names
+Exec="$bin_dir/cosmic-icon-browser"
+Icon=preferences-desktop-icons
+Terminal=false
+Categories=Utility;Graphics;
+StartupWMClass=io.github.soltros.CosmicIconBrowser
+EOF
+
 write_desktop smart-tray "Smart Tray" mail-inbox-symbolic io.github.soltros.CosmicSmartTray X-OverflowMinSize=1
 
 tool() {
@@ -82,6 +95,7 @@ tool() {
 tool quick "Quick Settings" preferences-system-symbolic QuickSettings
 tool places Places folder-symbolic Places
 tool windows "Window Switcher" view-list-symbolic WindowSwitcher
+tool window-tray "Window Tray" view-grid-symbolic WindowTray
 tool clipboard "Clipboard Manager" edit-paste-symbolic Clipboard
 tool updates "Arch Updates" software-update-available-symbolic ArchUpdates
 tool monitor "System Monitor" utilities-system-monitor-symbolic Monitor
